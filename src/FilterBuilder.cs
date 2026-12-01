@@ -136,25 +136,22 @@ namespace ContentMaker
             if (s.Mode == "split")
             {
                 seam = Seam(s);
-                if (s.SplitFit == "fit")
-                {
-                    g.Add(prep + ",split=2[s1][s2]");
-                    g.Add("[s1]" + Blur(W, seam) + matrix + ",setsar=1,format=yuv420p[tbg]");
-                    g.Add("[s2]scale=" + W + ":" + seam + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos" + matrix + sharp + ",setsar=1[tfg]");
-                    g.Add("[tbg][tfg]overlay=(W-w)/2:(H-h)/2,pad=" + W + ":" + H + ":0:0:black[base]");
-                }
+                if (s.SplitView == "fill")
+                    g.Add(prep + "," + Cover(job.SourceInfo.Width, job.SourceInfo.Height, W, seam, s.FocusX, matrix) + sharp +
+                          ",format=yuv420p,pad=" + W + ":" + H + ":0:0:black[base]");
                 else
-                    g.Add(prep + "," + Cover(job.SourceInfo, W, seam, s.FocusX, matrix) + sharp + ",format=yuv420p,pad=" + W + ":" + H + ":0:0:black[base]");
+                {
+                    Whole(g, prep, "top", W, seam, s.SplitView == "black", s.SplitVideoY, matrix, sharp);
+                    g.Add("[top]pad=" + W + ":" + H + ":0:0:black[base]");
+                }
             }
             else if (s.Mode == "facecam")
             {
                 seam = Seam(s);
-                int cw = Even(job.SourceInfo.Width * s.CamW / 100.0), ch = Even(job.SourceInfo.Height * s.CamH / 100.0);
-                g.Add(prep + ",scale=" + Even(job.SourceInfo.Width) + ":" + Even(job.SourceInfo.Height) + ",setsar=1,split=2[s1][s2]");
-                g.Add("[s1]crop=" + cw + ":" + ch + ":(iw-ow)*" + F(s.CamX / Math.Max(0.001, 100 - s.CamW)) + ":(ih-oh)*" + F(s.CamY / Math.Max(0.001, 100 - s.CamH)) +
-                      ",scale=" + W + ":" + seam + ":force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos" + matrix +
-                      ",crop=" + W + ":" + seam + sharp + ",setsar=1,format=yuv420p[cam]");
-                g.Add("[s2]" + Cover(job.SourceInfo, W, H - seam, s.GameFocusX, matrix) + sharp + ",format=yuv420p[game]");
+                int fw = Even(job.SourceInfo.Width), fh = Even(job.SourceInfo.Height);
+                g.Add(prep + ",scale=" + fw + ":" + fh + ",setsar=1,split=2[s1][s2]");
+                Block(g, "s1", "cam", fw, fh, new[] { s.CamX, s.CamY, s.CamW, s.CamH }, W, seam, s.CamFit, 50, matrix, sharp);
+                Block(g, "s2", "game", fw, fh, new[] { s.GameX, s.GameY, s.GameW, s.GameH }, W, H - seam, s.GameFit, s.GameFocusX, matrix, sharp);
                 g.Add("[cam][game]vstack[base]");
             }
             else
@@ -310,11 +307,40 @@ namespace ContentMaker
             return c;
         }
 
-        /// <summary>Заполнить прямоугольник W x H с обрезкой, focus - какую часть по горизонтали оставить.</summary>
-        static string Cover(MediaInfo src, int w, int h, double focus, string matrix)
+        /// <summary>Вырезает выделенную область кадра и вписывает её в блок w x h.</summary>
+        static void Block(List<string> g, string input, string output, int srcW, int srcH, double[] region, int w, int h,
+                          string fit, double focus, string matrix, string sharp)
         {
-            double k = Math.Max((double)w / src.Width, (double)h / src.Height);
-            int sw = Math.Max(w, Even(src.Width * k)), sh = Math.Max(h, Even(src.Height * k));
+            int cw = Math.Min(srcW, Even(srcW * region[2] / 100.0)), ch = Math.Min(srcH, Even(srcH * region[3] / 100.0));
+            int x = Math.Max(0, Math.Min(srcW - cw, Even0((int)Math.Round(srcW * region[0] / 100.0))));
+            int y = Math.Max(0, Math.Min(srcH - ch, Even0((int)Math.Round(srcH * region[1] / 100.0))));
+            string crop = "[" + input + "]crop=" + cw + ":" + ch + ":" + x + ":" + y;
+            if (fit == "fit") Whole(g, crop, output, w, h, false, 50, matrix, sharp);
+            else g.Add(crop + "," + Cover(cw, ch, w, h, focus, matrix) + sharp + ",format=yuv420p[" + output + "]");
+        }
+
+        /// <summary>Картинка целиком внутри блока w x h; свободное место - размытая копия или чёрный цвет.</summary>
+        static void Whole(List<string> g, string chain, string output, int w, int h, bool black, double position, string matrix, string sharp)
+        {
+            string fg = "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos" + matrix + sharp + ",setsar=1";
+            string y = F(position / 100.0);
+            if (black)
+            {
+                g.Add(chain + "," + fg + ",format=yuv420p,pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)*" + y + ":black[" + output + "]");
+                return;
+            }
+            string a = "[" + output + "_a]", b = "[" + output + "_b]", back = "[" + output + "_bg]", front = "[" + output + "_fg]";
+            g.Add(chain + ",split=2" + a + b);
+            g.Add(a + Blur(w, h) + matrix + ",setsar=1,format=yuv420p" + back);
+            g.Add(b + fg + front);
+            g.Add(back + front + "overlay=(W-w)/2:(H-h)*" + y + ",format=yuv420p[" + output + "]");
+        }
+
+        /// <summary>Заполнить прямоугольник W x H с обрезкой, focus - какую часть по горизонтали оставить.</summary>
+        static string Cover(int srcW, int srcH, int w, int h, double focus, string matrix)
+        {
+            double k = Math.Max((double)w / srcW, (double)h / srcH);
+            int sw = Math.Max(w, Even(srcW * k)), sh = Math.Max(h, Even(srcH * k));
             return "scale=" + sw + ":" + sh + ":flags=lanczos" + matrix + ",crop=" + w + ":" + h + ":(iw-ow)*" + F(focus / 100.0) + ":(ih-oh)/2,setsar=1";
         }
 

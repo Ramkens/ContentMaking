@@ -61,7 +61,8 @@ namespace ContentMaker
 
         // Режим split
         public double SplitTop = 52;         // % высоты под основное видео
-        public string SplitFit = "fill";     // fill = заполнить с обрезкой | fit = целиком на размытом фоне
+        public string SplitView = "fit";     // fit = целиком на размытом фоне | black = целиком на чёрном | fill = заполнить с обрезкой
+        public double SplitVideoY = 100;     // положение видео внутри верхнего блока, если оно показано целиком
         public double FocusX = 50;
         public string BottomSource = "generator";  // generator | file
         public string BottomPath = "";       // файл или папка
@@ -75,6 +76,13 @@ namespace ContentMaker
         public double CamH = 32;
         public double CamTop = 36;           // % высоты под вебку
         public double GameFocusX = 50;
+        // Область самого видео (игры) в % от исходного кадра
+        public double GameX = 0;
+        public double GameY = 0;
+        public double GameW = 100;
+        public double GameH = 100;
+        public string GameFit = "fit";       // fit = выделенное целиком | fill = заполнить блок с обрезкой
+        public string CamFit = "fill";
 
         // Баннер-вставка (видео замирает)
         public bool BannerEnabled = false;
@@ -180,6 +188,11 @@ namespace ContentMaker
             CamY = Clamp(CamY, 0, 100 - CamH);
             CamTop = Clamp(CamTop, 20, 60);
             GameFocusX = Clamp(GameFocusX, 0, 100);
+            GameW = Clamp(GameW, 5, 100);
+            GameH = Clamp(GameH, 5, 100);
+            GameX = Clamp(GameX, 0, 100 - GameW);
+            GameY = Clamp(GameY, 0, 100 - GameH);
+            SplitVideoY = Clamp(SplitVideoY, 0, 100);
             BannerPosition = Clamp(BannerPosition, 0, 100);
             BannerJitter = Clamp(BannerJitter, 0, 50);
             BannerImageSeconds = Clamp(BannerImageSeconds, 0.5, 60);

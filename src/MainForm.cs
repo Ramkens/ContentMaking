@@ -508,8 +508,10 @@ namespace ContentMaker
             // --- split ---
             Section(p, "Верх: твоё видео");
             Range(p, "Сколько экрана занимает", "SplitTop", 35, 70, 1, Pct, null);
-            Pick(p, "Как вписать", "SplitFit", new[] { "Заполнить (обрезать края)", "Целиком на размытом фоне" }, new[] { "fill", "fit" });
-            p.Condition = delegate { return _s.Mode == "split" && _s.SplitFit == "fill"; };
+            Pick(p, "Как вписать", "SplitView", new[] { "Целиком, фон размыт", "Целиком, фон чёрный", "Заполнить с обрезкой" }, new[] { "fit", "black", "fill" });
+            p.Condition = delegate { return _s.Mode == "split" && _s.SplitView != "fill"; };
+            Range(p, "Положение видео в верхнем блоке", "SplitVideoY", 0, 100, 1, Pct, "0% - у самого верха, 100% - вплотную к нижнему ролику");
+            p.Condition = delegate { return _s.Mode == "split" && _s.SplitView == "fill"; };
             Range(p, "Какую часть кадра оставить", "FocusX", 0, 100, 1, delegate(double v) { return v < 35 ? "левее " + v : v > 65 ? "правее " + v : "центр " + v; }, null);
             p.Condition = delegate { return _s.Mode == "split"; };
             Section(p, "Низ: ролик для удержания внимания");
@@ -535,13 +537,23 @@ namespace ContentMaker
 
             // --- facecam ---
             p.Condition = delegate { return _s.Mode == "facecam"; };
-            Section(p, "Вебка и игра");
-            var region = new FlatButton("Выделить вебку на кадре...", 230);
-            region.Click += delegate { PickCam(); };
-            p.Add(Buttons(region));
-            Note(p, "Обведи мышкой лицо стримера - оно встанет крупно сверху, а игра снизу.", 1);
+            Section(p, "Вебка (верх)");
+            var camPick = new FlatButton("Выделить вебку на кадре...", 230);
+            camPick.Click += delegate { PickRegion(true); };
+            p.Add(Buttons(camPick));
+            Note(p, "Обведи мышкой лицо стримера - оно встанет крупно сверху.", 1);
+            Pick(p, "Как вписать вебку", "CamFit", new[] { "Заполнить блок", "Выделенное целиком" }, new[] { "fill", "fit" });
             Range(p, "Высота блока с вебкой", "CamTop", 25, 55, 1, Pct, null);
-            Range(p, "Какую часть игры оставить", "GameFocusX", 0, 100, 1, null, "0 - левый край, 50 - центр, 100 - правый");
+            Section(p, "Видео / игра (низ)");
+            var gamePick = new FlatButton("Выделить область видео...", 230);
+            gamePick.Click += delegate { PickRegion(false); };
+            var whole = new FlatButton("Весь кадр", 110);
+            whole.Click += delegate { _s.GameX = 0; _s.GameY = 0; _s.GameW = 100; _s.GameH = 100; Changed(false); };
+            p.Add(Buttons(gamePick, whole));
+            Note(p, "Обведи ту часть кадра, которая должна быть в нижнем блоке.", 1);
+            Pick(p, "Как вписать видео", "GameFit", new[] { "Выделенное целиком", "Заполнить блок" }, new[] { "fit", "fill" });
+            p.Condition = delegate { return _s.Mode == "facecam" && _s.GameFit == "fill"; };
+            Range(p, "Какую часть оставить при обрезке", "GameFocusX", 0, 100, 1, null, "0 - левый край, 50 - центр, 100 - правый");
 
             // --- общее ---
             p.Condition = null;
@@ -944,7 +956,8 @@ namespace ContentMaker
             catch (Exception) { }
         }
 
-        void PickCam()
+        /// <summary>Выделение мышкой: cam = вебка, иначе область видео.</summary>
+        void PickRegion(bool cam)
         {
             if (_selectedVideo == null || !File.Exists(_selectedVideo)) { Fail("Сначала выбери папку с видео на странице \"Видео\"."); return; }
             string png = Path.Combine(Path.GetTempPath(), "ContentMaker_frame_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".png");
@@ -960,12 +973,17 @@ namespace ContentMaker
                 using (var ms = new MemoryStream(File.ReadAllBytes(png)))
                 using (Image loaded = Image.FromStream(ms)) frame = new Bitmap(loaded);
                 Cursor = Cursors.Default;
+                var camRect = new RectangleF((float)_s.CamX, (float)_s.CamY, (float)_s.CamW, (float)_s.CamH);
+                var gameRect = new RectangleF((float)_s.GameX, (float)_s.GameY, (float)_s.GameW, (float)_s.GameH);
                 using (frame)
-                using (var dialog = new RegionPicker(frame, new RectangleF((float)_s.CamX, (float)_s.CamY, (float)_s.CamW, (float)_s.CamH)))
+                using (var dialog = new RegionPicker(frame, cam ? camRect : gameRect, cam ? "Обведи вебку мышкой" : "Обведи область видео мышкой"))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     RectangleF r = dialog.Region_;
-                    _s.CamX = Math.Round(r.X, 2); _s.CamY = Math.Round(r.Y, 2); _s.CamW = Math.Round(r.Width, 2); _s.CamH = Math.Round(r.Height, 2);
+                    double x = Math.Round(r.X, 2), y = Math.Round(r.Y, 2), w = Math.Round(r.Width, 2), h = Math.Round(r.Height, 2);
+                    if (cam) { _s.CamX = x; _s.CamY = y; _s.CamW = w; _s.CamH = h; }
+                    else { _s.GameX = x; _s.GameY = y; _s.GameW = w; _s.GameH = h; }
+                    _s.Sanitize();
                     Changed(false);
                 }
             }

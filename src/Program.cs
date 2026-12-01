@@ -9,8 +9,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ContentMaker")]
 [assembly: AssemblyProduct("ContentMaker")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace ContentMaker
 {
@@ -26,7 +26,7 @@ namespace ContentMaker
             CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
             string appDir = AppDomain.CurrentDomain.BaseDirectory;
 
-            if (args.Length >= 1 && (args[0] == "--run" || args[0] == "--preview"))
+            if (args.Length >= 1 && (args[0] == "--run" || args[0] == "--preview" || args[0] == "--generate"))
                 return Headless(args, appDir);
 
             Application.EnableVisualStyles();
@@ -35,21 +35,35 @@ namespace ContentMaker
             return 0;
         }
 
-        /// <summary>Без окна: ContentMaker.exe --run settings.ini (удобно для .bat и планировщика).</summary>
+        /// <summary>Без окна:
+        /// --run settings.ini
+        /// --preview settings.ini папка
+        /// --generate вид секунд папка   (rings, multiply, grow, lines, plinko)
+        /// </summary>
         static int Headless(string[] args, string appDir)
         {
             try
             {
-                string ini = args.Length > 1 ? args[1] : Path.Combine(appDir, "settings.ini");
-                if (!File.Exists(ini)) throw new Exception("Нет файла настроек: " + ini);
                 string path = FFmpeg.Find(appDir);
                 if (path == null) throw new Exception("Не найден ffmpeg.exe рядом с программой или в PATH.");
+                bool generate = args[0] == "--generate";
+                string ini = args.Length > 1 && !generate ? args[1] : Path.Combine(appDir, "settings.ini");
+                if (!generate && !File.Exists(ini)) throw new Exception("Нет файла настроек: " + ini);
                 var engine = new Engine(Settings.Load(ini), new FFmpeg(path));
                 engine.Log = delegate(string m) { FileLog(m); Console.WriteLine(m); };
+                if (generate)
+                {
+                    if (args.Length < 4) throw new Exception("Формат: --generate вид секунд папка");
+                    engine.RetentionDir = args[3];
+                    engine.Generate(new[] { args[1] }, double.Parse(args[2], CultureInfo.InvariantCulture));
+                    return 0;
+                }
                 if (args[0] == "--preview")
                 {
-                    foreach (string f in engine.Preview(args.Length > 2 ? args[2] : Path.Combine(appDir, "preview")))
-                        Console.WriteLine(f);
+                    string dir = args.Length > 2 ? args[2] : Path.Combine(appDir, "preview");
+                    Console.WriteLine(engine.Preview(dir, null, 0.3, false));
+                    engine = new Engine(Settings.Load(ini), new FFmpeg(path));
+                    Console.WriteLine(engine.Preview(dir, null, 0.3, true));
                     return 0;
                 }
                 engine.Run();

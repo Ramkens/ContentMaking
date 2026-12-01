@@ -17,6 +17,8 @@ namespace ContentMaker
         public bool HasVideo;
         public bool HasAudio;
         public string VideoCodec = "";
+        public double Fps;
+        public bool Bt601;     // цвета записаны по старому стандарту SD
     }
 
     public class RunResult
@@ -79,6 +81,13 @@ namespace ContentMaker
 
         public RunResult Run(IList<string> args, Action<double> onTime)
         {
+            return Run(args, onTime, null, null);
+        }
+
+        /// <param name="onLine">каждая строка stdout</param>
+        /// <param name="writeInput">пишет данные в stdin ffmpeg (сырые кадры)</param>
+        public RunResult Run(IList<string> args, Action<double> onTime, Action<string> onLine, Action<Stream> writeInput)
+        {
             var cmd = new StringBuilder();
             foreach (string a in args) cmd.Append(Quote(a)).Append(' ');
             var psi = new ProcessStartInfo(Path, cmd.ToString());
@@ -104,7 +113,9 @@ namespace ContentMaker
             };
             p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
             {
-                if (e.Data == null || onTime == null) return;
+                if (e.Data == null) return;
+                if (onLine != null) onLine(e.Data);
+                if (onTime == null) return;
                 if (e.Data.StartsWith("out_time_us=") || e.Data.StartsWith("out_time_ms="))
                 {
                     long us;
@@ -126,9 +137,17 @@ namespace ContentMaker
                     try { p.PriorityClass = ProcessPriorityClass.BelowNormal; }
                     catch (Exception) { }
                 }
-                p.StandardInput.Close();
                 p.BeginErrorReadLine();
                 p.BeginOutputReadLine();
+                if (writeInput != null)
+                {
+                    // Если ffmpeg упал, запись в его stdin бросит IOException - причина будет в логе.
+                    try { writeInput(p.StandardInput.BaseStream); }
+                    catch (IOException) { }
+                    catch (Exception) { try { p.Kill(); } catch (Exception) { } throw; }
+                }
+                try { p.StandardInput.Close(); }
+                catch (IOException) { }
                 p.WaitForExit();
                 if (_cancelled) throw new OperationCanceledException();
                 var r = new RunResult();
@@ -186,6 +205,9 @@ namespace ContentMaker
                             m.Width = int.Parse(size.Groups[1].Value);
                             m.Height = int.Parse(size.Groups[2].Value);
                             m.VideoCodec = Regex.Match(line, @"Video:\s*(\w+)").Groups[1].Value;
+                            Match fr = Regex.Match(line, @"(\d+(\.\d+)?) fps");
+                            if (fr.Success) m.Fps = double.Parse(fr.Groups[1].Value, CultureInfo.InvariantCulture);
+                            m.Bt601 = line.Contains("smpte170m") || line.Contains("bt470bg");
                             Match s = Regex.Match(line, @"SAR (\d+):(\d+)");
                             if (s.Success && s.Groups[1].Value != "0" && s.Groups[2].Value != "0")
                                 sar = double.Parse(s.Groups[1].Value) / double.Parse(s.Groups[2].Value);
@@ -211,35 +233,43 @@ namespace ContentMaker
             return "libx264";
         }
 
-        public static List<string> EncoderArgs(string enc, int q)
+        /// <param name="quality">max | high | fast | safe (минимум опций для старых видеокарт)</param>
+        public static List<string> EncoderArgs(string enc, string quality)
         {
-            string Q = q.ToString(CultureInfo.InvariantCulture);
+            int lvl = quality == "max" ? 0 : (quality == "high" ? 1 : 2);
             var a = new List<string> { "-c:v", EncoderCodec(enc) };
             if (enc == "nvenc")
-                a.AddRange(new[] { "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", Q, "-b:v", "0", "-maxrate", "16M", "-bufsize", "32M", "-pix_fmt", "yuv420p" });
+            {
+                if (quality == "safe") a.AddRange(new[] { "-preset", "p4", "-rc", "vbr", "-cq", "21", "-b:v", "0" });
+                else
+                {
+                    a.AddRange(new[] { "-preset", Pick(lvl, "p7", "p6", "p4"), "-tune", "hq", "-rc", "vbr", "-cq", Pick(lvl, "17", "19", "23"),
+                                       "-b:v", "0", "-maxrate", Pick(lvl, "30M", "20M", "12M"), "-bufsize", Pick(lvl, "60M", "40M", "24M"),
+                                       "-spatial-aq", "1" });
+                    if (lvl == 0) a.AddRange(new[] { "-multipass", "fullres", "-rc-lookahead", "20", "-temporal-aq", "1", "-bf", "3" });
+                }
+                a.AddRange(new[] { "-profile:v", "high", "-pix_fmt", "yuv420p" });
+            }
             else if (enc == "qsv")
-                a.AddRange(new[] { "-preset", "medium", "-global_quality", Q, "-pix_fmt", "nv12" });
+                a.AddRange(new[] { "-preset", quality == "safe" ? "medium" : Pick(lvl, "veryslow", "slower", "medium"),
+                                   "-global_quality", Pick(lvl, "17", "20", "23"), "-pix_fmt", "nv12" });
             else if (enc == "amf")
-                a.AddRange(new[] { "-quality", "quality", "-rc", "cqp", "-qp_i", Q, "-qp_p", Q, "-pix_fmt", "yuv420p" });
+                a.AddRange(new[] { "-quality", quality == "safe" ? "balanced" : Pick(lvl, "quality", "quality", "balanced"), "-rc", "cqp",
+                                   "-qp_i", Pick(lvl, "17", "19", "23"), "-qp_p", Pick(lvl, "19", "21", "25"), "-pix_fmt", "yuv420p" });
             else
-                a.AddRange(new[] { "-preset", "veryfast", "-crf", Q, "-pix_fmt", "yuv420p" });
+                a.AddRange(new[] { "-preset", Pick(lvl, "slow", "medium", "veryfast"), "-crf", Pick(lvl, "17", "19", "22"), "-pix_fmt", "yuv420p" });
             return a;
         }
 
+        static string Pick(int level, string max, string high, string fast) { return level == 0 ? max : (level == 1 ? high : fast); }
+
         /// <summary>Проверяет аппаратный кодировщик реальным пробным кодированием.</summary>
-        public bool TestEncoder(string enc)
+        public bool TestEncoder(string enc, string quality)
         {
             var a = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=0.5" };
-            a.AddRange(EncoderArgs(enc, 23));
+            a.AddRange(EncoderArgs(enc, quality));
             a.AddRange(new[] { "-f", "null", "-" });
             return Run(a, null).ExitCode == 0;
-        }
-
-        public string DetectEncoder()
-        {
-            foreach (string e in new[] { "nvenc", "qsv", "amf" })
-                if (TestEncoder(e)) return e;
-            return "cpu";
         }
     }
 }

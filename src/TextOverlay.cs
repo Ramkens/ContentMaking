@@ -8,10 +8,11 @@ using System.Globalization;
 
 namespace ContentMaker
 {
-    /// <summary>Рисует название (сверху) и номер части (снизу) в прозрачный PNG размером с кадр.</summary>
+    /// <summary>Рисует все надписи ролика в прозрачный PNG размером с кадр.</summary>
     public static class TextOverlay
     {
-        public static void Render(string pngPath, string title, string part, VideoRect video, Settings s)
+        /// <param name="title">название видео (своя подпись или имя файла)</param>
+        public static void Render(string pngPath, string title, int number, int total, VideoRect video, Settings s)
         {
             int W = s.Width, H = s.Height;
             float k = W / 1080f;
@@ -22,25 +23,47 @@ namespace ContentMaker
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAlias;
                 g.Clear(Color.Transparent);
-
-                float gap = 36 * k;
-                // Безопасные зоны: сверху и снизу TikTok рисует свой интерфейс.
-                float top = H * 0.07f;
-                float titleBottom = Math.Max(video.Y - gap, top + H * 0.11f);
-                float partTop = Math.Min(video.Y + video.H + gap + H / 160f, H * 0.76f);
-                float partBottom = H * 0.86f;
                 float maxW = W - 110 * k;
 
-                Draw(g, family, title, s.TitleSize * k, Parse(s.TitleColor, Color.White), maxW,
-                     new RectangleF(0, top, W, titleBottom - top), true, 4, s.TextPlate, k);
-                Draw(g, family, part, s.PartSize * k, Parse(s.PartColor, Color.Yellow), maxW,
-                     new RectangleF(0, partTop, W, Math.Max(partBottom - partTop, H * 0.08f)), false, 2, s.TextPlate, k);
+                if (s.Mode == "classic")
+                {
+                    float gap = 36 * k;
+                    // Безопасные зоны: сверху и снизу TikTok рисует свой интерфейс.
+                    float top = H * 0.07f;
+                    float titleBottom = Math.Max(video.Y - gap, top + H * 0.11f);
+                    float partTop = Math.Min(video.Y + video.H + gap + H / 160f, H * 0.76f);
+                    float partBottom = H * 0.86f;
+                    Draw(g, family, title, s.TitleSize * k,
+                         Parse(s.TitleColor, Color.White), maxW, new RectangleF(0, top, W, titleBottom - top), Align.Bottom, 4, s.TextPlate, k);
+                    Draw(g, family, Fill(s.PartTemplate, title, number, total), s.PartSize * k, Parse(s.PartColor, Color.Yellow), maxW,
+                         new RectangleF(0, partTop, W, Math.Max(partBottom - partTop, H * 0.08f)), Align.Top, 2, s.TextPlate, k);
+                }
+                else
+                {
+                    string caption = Fill(s.Caption, title, number, total);
+                    // split: подпись сверху, как в ленте; facecam: на стыке вебки и игры.
+                    RectangleF area = s.Mode == "facecam"
+                        ? new RectangleF(0, FilterBuilder.Seam(s) - H * 0.12f, W, H * 0.24f)
+                        : new RectangleF(0, H * (float)s.CaptionY / 100f, W, H * 0.3f);
+                    Draw(g, family, caption, s.CaptionSize * k, Parse(s.CaptionColor, Color.White), maxW, area,
+                         s.Mode == "facecam" ? Align.Middle : Align.Top, 6, s.TextPlate, k);
+                }
+                if (s.Watermark.Trim().Length > 0)
+                    Draw(g, family, s.Watermark, 40 * k, Color.FromArgb(190, 255, 255, 255), maxW,
+                         new RectangleF(0, H * (float)s.WatermarkY / 100f, W, 130 * k), Align.Top, 1, false, k);
                 bmp.Save(pngPath, ImageFormat.Png);
             }
         }
 
+        static string Fill(string template, string title, int number, int total)
+        {
+            return template.Replace("{n}", number.ToString()).Replace("{total}", total.ToString()).Replace("{title}", title);
+        }
+
+        enum Align { Top, Middle, Bottom }
+
         static void Draw(Graphics g, FontFamily family, string text, float size, Color color, float maxW,
-                         RectangleF area, bool alignBottom, int maxLines, bool plate, float k)
+                         RectangleF area, Align align, int maxLines, bool plate, float k)
         {
             text = (text ?? "").Trim();
             if (text.Length == 0) return;
@@ -50,7 +73,10 @@ namespace ContentMaker
             while (true)
             {
                 using (var font = new Font(family, size, style, GraphicsUnit.Pixel))
-                    lines = Wrap(g, font, text, maxW);
+                {
+                    lines = new List<string>();
+                    foreach (string paragraph in text.Split('\n')) lines.AddRange(Wrap(g, font, paragraph.Trim(), maxW));
+                }
                 lineH = size * 1.22f;
                 if ((lines.Count <= maxLines && lines.Count * lineH <= area.Height) || size <= 24 * k) break;
                 size *= 0.92f;
@@ -62,7 +88,8 @@ namespace ContentMaker
                 lines[maxLines - 1] = (l.Length > 3 ? l.Substring(0, l.Length - 3) : l) + "...";
             }
 
-            float y = alignBottom ? area.Bottom - lines.Count * lineH : area.Top;
+            float y = align == Align.Bottom ? area.Bottom - lines.Count * lineH
+                    : (align == Align.Middle ? area.Top + (area.Height - lines.Count * lineH) / 2f : area.Top);
             using (var font = new Font(family, size, style, GraphicsUnit.Pixel))
             using (var fmt = (StringFormat)StringFormat.GenericTypographic.Clone())
             {
@@ -106,7 +133,7 @@ namespace ContentMaker
         {
             var lines = new List<string>();
             string line = "";
-            foreach (string w in text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (string w in text.Split(new[] { ' ', '\t', '\r' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 string word = w;
                 string candidate = line.Length == 0 ? word : line + " " + word;

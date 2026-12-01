@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Text;
 
 namespace ContentMaker
@@ -29,10 +28,15 @@ namespace ContentMaker
         public MediaInfo SourceInfo;
         public Segment Segment;
         public string TextPng;
+        public int Fps = 30;
         public Asset Banner;               // null = без баннера
+        public string BannerKey;           // цвет хромакея или null
         public double BannerAt;            // 0..1 от длины части
         public Asset Overlay;
+        public string OverlayKey;
         public Asset BackgroundImage;
+        public Asset Bottom;               // нижний ролик (режим split)
+        public double BottomOffset;        // с какой секунды его начинать
     }
 
     public class Command
@@ -47,7 +51,7 @@ namespace ContentMaker
     /// <summary>Собирает входы и filter_complex для одной части.</summary>
     public static class FilterBuilder
     {
-        /// <summary>Где в кадре окажется основное видео.</summary>
+        /// <summary>Где в кадре окажется основное видео в классическом режиме.</summary>
         public static VideoRect Layout(int srcW, int srcH, Settings s)
         {
             int W = s.Width, H = s.Height;
@@ -62,11 +66,17 @@ namespace ContentMaker
             return r;
         }
 
+        /// <summary>Высота верхнего блока в режимах split и facecam.</summary>
+        public static int Seam(Settings s)
+        {
+            return Even(s.Height * (s.Mode == "facecam" ? s.CamTop : s.SplitTop) / 100.0);
+        }
+
         public static Command Build(PartJob job, Settings s, bool useHwDecode, bool withAudio)
         {
             var c = new Command();
             var g = new List<string>();
-            int W = s.Width, H = s.Height, fps = s.Fps;
+            int W = s.Width, H = s.Height, fps = job.Fps;
 
             double contentSec = job.Segment.Length / s.Speed;
             int contentFrames = Math.Max(1, (int)Math.Floor(contentSec * fps));
@@ -95,8 +105,8 @@ namespace ContentMaker
             int iSrc = n++;
             c.Inputs.AddRange(new[] { "-i", job.TextPng });
             int iText = n++;
-            int iBg = -1, iBanner = -1, iOver = -1;
-            if (job.BackgroundImage != null)
+            int iBg = -1, iBanner = -1, iOver = -1, iBottom = -1;
+            if (job.BackgroundImage != null && s.Mode == "classic" && s.Background == "image")
             {
                 c.Inputs.AddRange(new[] { "-i", job.BackgroundImage.Path });
                 iBg = n++;
@@ -111,75 +121,135 @@ namespace ContentMaker
                 AddAssetInput(c.Inputs, job.Overlay, fps, true, c.Duration + 1);
                 iOver = n++;
             }
+            if (job.Bottom != null && s.Mode == "split")
+            {
+                AddAssetInput(c.Inputs, job.Bottom, fps, true, c.Duration + job.BottomOffset + 1);
+                iBottom = n++;
+            }
 
-            // ---------- фон + видео по центру ----------
-            VideoRect r = Layout(job.SourceInfo.Width, job.SourceInfo.Height, s);
-            double zoom = s.Zoom / 100.0;
-            double fit = Math.Min((double)W / job.SourceInfo.Width, H * 0.64 / job.SourceInfo.Height) * zoom;
-            int sw = Math.Max(r.W, Even(job.SourceInfo.Width * fit));
-            int sh = Math.Max(r.H, Even(job.SourceInfo.Height * fit));
-
+            // ---------- основное видео ----------
+            string matrix = job.SourceInfo.Bt601 ? ":in_color_matrix=bt601:out_color_matrix=bt709" : "";
+            string sharp = s.Sharpen ? ",unsharp=5:5:0.6:5:5:0" : "";
             string prep = "[" + iSrc + ":v:0]setpts=(PTS-STARTPTS)/" + F(s.Speed) + ",fps=" + fps +
                           ",tpad=stop_mode=clone:stop_duration=2,trim=end_frame=" + contentFrames;
-            string fg = "scale=" + sw + ":" + sh + ":flags=bicubic,crop=" + r.W + ":" + r.H + ",setsar=1";
-            if (s.Background == "blur")
+            int seam;
+            if (s.Mode == "split")
             {
-                int bw = Even(W / 4.0), bh = Even(H / 4.0);
-                g.Add(prep + ",split=2[s1][s2]");
-                g.Add("[s1]scale=" + bw + ":" + bh + ":force_original_aspect_ratio=increase:flags=fast_bilinear,crop=" + bw + ":" + bh +
-                      ",boxblur=7:2,eq=brightness=-0.12,scale=" + W + ":" + H + ":flags=bilinear,setsar=1,format=yuv420p[bg]");
-                g.Add("[s2]" + fg + "[fg]");
-                g.Add("[bg][fg]overlay=" + r.X + ":" + r.Y + "[base]");
+                seam = Seam(s);
+                if (s.SplitFit == "fit")
+                {
+                    g.Add(prep + ",split=2[s1][s2]");
+                    g.Add("[s1]" + Blur(W, seam) + matrix + ",setsar=1,format=yuv420p[tbg]");
+                    g.Add("[s2]scale=" + W + ":" + seam + ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos" + matrix + sharp + ",setsar=1[tfg]");
+                    g.Add("[tbg][tfg]overlay=(W-w)/2:(H-h)/2,pad=" + W + ":" + H + ":0:0:black[base]");
+                }
+                else
+                    g.Add(prep + "," + Cover(job.SourceInfo, W, seam, s.FocusX, matrix) + sharp + ",format=yuv420p,pad=" + W + ":" + H + ":0:0:black[base]");
             }
-            else if (iBg >= 0)
+            else if (s.Mode == "facecam")
             {
-                g.Add("[" + iBg + ":v]scale=" + W + ":" + H + ":force_original_aspect_ratio=increase,crop=" + W + ":" + H +
-                      ",setsar=1,format=yuv420p[bg]");
-                g.Add(prep + "," + fg + "[fg]");
-                // фон - одна картинка: framesync повторяет её, пока идёт видео
-                g.Add("color=c=black:s=" + W + "x" + H + ":r=" + fps + ":d=" + F(contentSec) + "[canvas]");
-                g.Add("[canvas][bg]overlay=0:0[bgl]");
-                g.Add("[bgl][fg]overlay=" + r.X + ":" + r.Y + ":shortest=1[base]");
+                seam = Seam(s);
+                int cw = Even(job.SourceInfo.Width * s.CamW / 100.0), ch = Even(job.SourceInfo.Height * s.CamH / 100.0);
+                g.Add(prep + ",scale=" + Even(job.SourceInfo.Width) + ":" + Even(job.SourceInfo.Height) + ",setsar=1,split=2[s1][s2]");
+                g.Add("[s1]crop=" + cw + ":" + ch + ":(iw-ow)*" + F(s.CamX / Math.Max(0.001, 100 - s.CamW)) + ":(ih-oh)*" + F(s.CamY / Math.Max(0.001, 100 - s.CamH)) +
+                      ",scale=" + W + ":" + seam + ":force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos" + matrix +
+                      ",crop=" + W + ":" + seam + sharp + ",setsar=1,format=yuv420p[cam]");
+                g.Add("[s2]" + Cover(job.SourceInfo, W, H - seam, s.GameFocusX, matrix) + sharp + ",format=yuv420p[game]");
+                g.Add("[cam][game]vstack[base]");
             }
             else
             {
-                g.Add(prep + "," + fg + ",pad=" + W + ":" + H + ":" + r.X + ":" + r.Y + ":black[base]");
+                VideoRect r = Layout(job.SourceInfo.Width, job.SourceInfo.Height, s);
+                double fit = Math.Min((double)W / job.SourceInfo.Width, H * 0.64 / job.SourceInfo.Height) * (s.Zoom / 100.0);
+                int sw = Math.Max(r.W, Even(job.SourceInfo.Width * fit));
+                int sh = Math.Max(r.H, Even(job.SourceInfo.Height * fit));
+                string fg = "scale=" + sw + ":" + sh + ":flags=lanczos" + matrix + ",crop=" + r.W + ":" + r.H + sharp + ",setsar=1,format=yuv420p";
+                seam = r.Y + r.H;
+                if (s.Background == "blur")
+                {
+                    g.Add(prep + ",split=2[s1][s2]");
+                    g.Add("[s1]" + Blur(W, H) + matrix + ",setsar=1,format=yuv420p[bg]");
+                    g.Add("[s2]" + fg + "[fg]");
+                    g.Add("[bg][fg]overlay=" + r.X + ":" + r.Y + "[base]");
+                }
+                else if (iBg >= 0)
+                {
+                    g.Add("[" + iBg + ":v]scale=" + W + ":" + H + ":force_original_aspect_ratio=increase:flags=lanczos:out_color_matrix=bt709:out_range=tv,crop=" + W + ":" + H +
+                          ",setsar=1,format=yuv420p[bg]");
+                    g.Add(prep + "," + fg + "[fg]");
+                    // фон - одна картинка: framesync повторяет её, пока идёт видео
+                    g.Add("color=c=black:s=" + W + "x" + H + ":r=" + fps + ":d=" + F(contentSec) + "[canvas]");
+                    g.Add("[canvas][bg]overlay=0:0[bgl]");
+                    g.Add("[bgl][fg]overlay=" + r.X + ":" + r.Y + ":shortest=1[base]");
+                }
+                else
+                    g.Add(prep + "," + fg + ",pad=" + W + ":" + H + ":" + r.X + ":" + r.Y + ":black[base]");
             }
             string last = "base";
 
+            if (iBottom >= 0)
+            {
+                int bh = H - seam;
+                g.Add("[" + iBottom + ":v:0]fps=" + fps + ",trim=start=" + F(job.BottomOffset) + ",setpts=N/(" + fps + "*TB),scale=" + W + ":" + bh +
+                      ":force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=" + W + ":" + bh + ",setsar=1,format=yuv420p[btm]");
+            }
+            // Нижний ролик либо замирает вместе с видео (накладываем до заморозки), либо крутится дальше.
+            if (iBottom >= 0 && s.FreezeBottom)
+            {
+                g.Add("[" + last + "][btm]overlay=0:" + seam + ":shortest=1[wbt]");
+                last = "wbt";
+            }
+
             // Полоса прогресса - до заморозки, поэтому во время баннера она тоже стоит.
+            string bar = null;
             if (s.ProgressBar)
             {
                 int ph = Even(H / 160.0);
-                int py = Math.Min(H - ph, r.Y + r.H);
-                g.Add("color=c=0x" + Hex(s.ProgressColor, "FF2D55") + ":s=" + W + "x" + ph + ":r=" + fps + ":d=" + F(contentSec + 1) + "[bar]");
-                g.Add("[" + last + "][bar]overlay=x='-w+w*(n+1)/" + contentFrames + "':y=" + py + ":eval=frame:shortest=1[pb]");
+                int py = s.Mode == "classic" ? Math.Min(H - ph, seam) : seam - ph / 2;
+                bar = "overlay=x='-w+w*(n+1)/" + contentFrames + "':y=" + py + ":eval=frame";
+                g.Add("color=c=0x" + Hex(s.ProgressColor, "FF2D55") + ":s=" + W + "x" + ph + ":r=" + fps + ":d=" + F(contentSec + 1) +
+                      ",scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[bar]");
+            }
+            if (bar != null)
+            {
+                // Если нижний ролик накладывается позже, поднимаем полосу над стыком, чтобы он её не закрыл.
+                if (iBottom >= 0 && !s.FreezeBottom) bar = bar.Replace(":y=" + (seam - Even(H / 160.0) / 2), ":y=" + (seam - Even(H / 160.0)));
+                g.Add("[" + last + "][bar]" + bar + ":shortest=1[pb]");
                 last = "pb";
             }
 
             // Заморозка: один кадр повторяется на всё время баннера (почти не ест память).
             if (bFrames > 0)
             {
-                string chain = "[" + last + "]loop=loop=" + bFrames + ":size=1:start=" + bStart + ",setpts=N/(" + fps + "*TB)";
-                if (s.BannerDim > 0)
-                    chain += ",drawbox=x=0:y=0:w=iw:h=ih:color=black@" + F(s.BannerDim / 100.0) + ":t=fill:enable='between(n," + bStart + "," + (bStart + bFrames - 1) + ")'";
-                g.Add(chain + "[frz]");
+                g.Add("[" + last + "]loop=loop=" + bFrames + ":size=1:start=" + bStart + ",setpts=N/(" + fps + "*TB)[frz]");
                 last = "frz";
             }
+            if (iBottom >= 0 && !s.FreezeBottom)
+            {
+                g.Add("[" + last + "][btm]overlay=0:" + seam + ":shortest=1[wbt]");
+                last = "wbt";
+            }
+            if (bFrames > 0 && s.BannerDim > 0)
+            {
+                g.Add("[" + last + "]drawbox=x=0:y=0:w=iw:h=ih:color=black@" + F(s.BannerDim / 100.0) + ":t=fill:enable='between(n," + bStart + "," + (bStart + bFrames - 1) + ")'[dim]");
+                last = "dim";
+            }
 
-            g.Add("[" + last + "][" + iText + ":v]overlay=0:0:eof_action=repeat[txt]");
+            g.Add("[" + iText + ":v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[tx]");
+            g.Add("[" + last + "][tx]overlay=0:0:eof_action=repeat[txt]");
             last = "txt";
 
             if (bFrames > 0)
             {
                 var chain = new StringBuilder("[" + iBanner + ":v:0]");
                 chain.Append("fps=" + fps + ",setpts=PTS-STARTPTS+" + bStart + "/(" + fps + "*TB),");
-                if (s.BannerChroma) chain.Append(Chroma(s));
-                chain.Append("scale=w=" + Even(W * s.BannerWidth / 100.0) + ":h=" + Even(H * 0.8) +
-                             ":force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuva420p,setsar=1[ban]");
+                chain.Append(Key(job.BannerKey, s));
+                chain.Append("scale=w=" + Even(W * s.BannerWidth / 100.0) + ":h=" + Even(H * 0.9) +
+                             ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,format=rgba," +
+                             "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setsar=1[ban]");
                 g.Add(chain.ToString());
                 // Здесь именно t, а не n: у overlay два входа, и счётчик кадров n берётся то от одного, то от другого.
-                g.Add("[" + last + "][ban]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=repeat:enable='between(t," +
+                g.Add("[" + last + "][ban]overlay=x=(W-w)/2:y='max(0,min(H-h,H*" + F(s.BannerY / 100.0) + "-h/2))':eof_action=repeat:enable='between(t," +
                       F((bStart - 0.5) / fps) + "," + F((bStart + bFrames - 0.5) / fps) + ")'[wb]");
                 last = "wb";
             }
@@ -188,15 +258,15 @@ namespace ContentMaker
             if (iOver >= 0)
             {
                 var chain = new StringBuilder("[" + iOver + ":v:0]fps=" + fps + ",setpts=N/(" + fps + "*TB),");
-                if (s.OverlayChroma) chain.Append(Chroma(s));
+                chain.Append(Key(job.OverlayKey, s));
                 chain.Append("scale=w=" + Even(W * s.OverlayWidth / 100.0) + ":h=" + H +
-                             ":force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba");
+                             ":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,format=rgba");
                 if (s.OverlayOpacity < 100) chain.Append(",colorchannelmixer=aa=" + F(s.OverlayOpacity / 100.0));
-                g.Add(chain + "[ov]");
+                g.Add(chain + ",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[ov]");
                 g.Add("[" + last + "][ov]overlay=x=(W-w)*" + F(s.OverlayX / 100.0) + ":y=(H-h)*" + F(s.OverlayY / 100.0) + ":shortest=1[wo]");
                 last = "wo";
             }
-            g.Add("[" + last + "]format=yuv420p[vout]");
+            g.Add("[" + last + "]format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv[vout]");
 
             // ---------- звук ----------
             if (withAudio)
@@ -240,6 +310,22 @@ namespace ContentMaker
             return c;
         }
 
+        /// <summary>Заполнить прямоугольник W x H с обрезкой, focus - какую часть по горизонтали оставить.</summary>
+        static string Cover(MediaInfo src, int w, int h, double focus, string matrix)
+        {
+            double k = Math.Max((double)w / src.Width, (double)h / src.Height);
+            int sw = Math.Max(w, Even(src.Width * k)), sh = Math.Max(h, Even(src.Height * k));
+            return "scale=" + sw + ":" + sh + ":flags=lanczos" + matrix + ",crop=" + w + ":" + h + ":(iw-ow)*" + F(focus / 100.0) + ":(ih-oh)/2,setsar=1";
+        }
+
+        /// <summary>Дешёвое размытие: уменьшить, размыть, увеличить.</summary>
+        static string Blur(int w, int h)
+        {
+            int bw = Even(w / 4.0), bh = Even(h / 4.0);
+            return "scale=" + bw + ":" + bh + ":force_original_aspect_ratio=increase:flags=fast_bilinear,crop=" + bw + ":" + bh +
+                   ",boxblur=7:2,eq=brightness=-0.12,scale=" + w + ":" + h + ":flags=bilinear";
+        }
+
         static void AddAssetInput(List<string> inputs, Asset a, int fps, bool loop, double limit)
         {
             if (a.IsStill)
@@ -254,12 +340,16 @@ namespace ContentMaker
             inputs.AddRange(new[] { "-t", F(limit), "-i", a.Path });
         }
 
-        static string Chroma(Settings s)
+        /// <summary>Вырезание цветного фона. Кадр переводится в RGB, чтобы цвет ключа совпал независимо от стандарта видео.</summary>
+        static string Key(string color, Settings s)
         {
-            string key = Hex(s.ChromaColor, "00FF00");
-            // despill убирает зелёную кайму по краям.
-            string despill = key.ToUpperInvariant() == "00FF00" ? "despill=type=green," : "";
-            return "format=yuva420p,chromakey=0x" + key + ":0.14:0.08," + despill;
+            if (color == null) return "";
+            string key = Hex(color, "00FF00");
+            int r = int.Parse(key.Substring(0, 2), NumberStyles.HexNumber), gr = int.Parse(key.Substring(2, 2), NumberStyles.HexNumber),
+                b = int.Parse(key.Substring(4, 2), NumberStyles.HexNumber);
+            // despill убирает цветную кайму по краям
+            string despill = gr > r + 40 && gr > b + 40 ? "despill=type=green," : (b > r + 40 && b > gr + 40 ? "despill=type=blue," : "");
+            return "format=rgb24,format=yuva444p,chromakey=0x" + key + ":" + F(s.ChromaStrength / 100.0) + ":0.06," + despill;
         }
 
         public static string Hex(string v, string fallback)

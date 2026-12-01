@@ -51,6 +51,69 @@ namespace ContentMaker
             return result;
         }
 
+        /// <summary>Громкость звука по секундам (дБ).</summary>
+        public static List<double> Loudness(FFmpeg ff, string file, double duration, Action<double> onProgress)
+        {
+            var levels = new List<double>();
+            var args = new List<string> {
+                "-hide_banner", "-nostdin", "-nostats", "-v", "error", "-i", file, "-map", "0:a:0", "-vn", "-sn", "-af",
+                "aresample=8000,asetnsamples=n=8000:p=0,astats=metadata=1:reset=1,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file='pipe\\:1'",
+                "-f", "null", "-" };
+            RunResult r = ff.Run(args, null, delegate(string line)
+            {
+                const string key = "lavfi.astats.Overall.RMS_level=";
+                if (!line.StartsWith(key)) return;
+                double v;
+                if (!double.TryParse(line.Substring(key.Length), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) v = -90;
+                if (double.IsNaN(v) || v < -90) v = -90;
+                levels.Add(v);
+                if (onProgress != null && levels.Count % 30 == 0) onProgress(Math.Min(1, levels.Count / duration));
+            }, null);
+            if (r.ExitCode != 0) throw new Exception("не удалось проанализировать звук: " + r.Log);
+            return levels;
+        }
+
+        /// <summary>Самые громкие непересекающиеся моменты, по порядку в видео.</summary>
+        public static List<Segment> Best(double duration, Settings s, IList<double> levels)
+        {
+            var result = new List<Segment>();
+            double from = s.SkipStartSeconds, to = duration - s.SkipEndSeconds;
+            double len = s.PartSeconds * s.Speed;
+            if (to - from < 1) return result;
+            if (to - from <= len) { result.Add(new Segment(from, to - from)); return result; }
+
+            int window = Math.Max(1, (int)Math.Round(len));
+            var candidates = new List<KeyValuePair<double, double>>();   // оценка, начало
+            // Больший вес у секунд около первой трети отрезка: ролик начинается чуть раньше громкого момента.
+            var weight = new double[window];
+            double total = 0, peak = Math.Max(1, window * 0.33);
+            for (int i = 0; i < window; i++)
+            {
+                weight[i] = 0.5 + (i < peak ? i / peak : (window - i) / Math.Max(1, window - peak));
+                total += weight[i];
+            }
+            for (int start = (int)Math.Ceiling(from); start + len <= to; start++)
+            {
+                double score = 0;
+                for (int i = 0; i < window; i++)
+                    score += weight[i] * (start + i < levels.Count ? Math.Max(-70, levels[start + i]) : -70);
+                candidates.Add(new KeyValuePair<double, double>(score / total, start));
+            }
+            candidates.Sort(delegate(KeyValuePair<double, double> x, KeyValuePair<double, double> y)
+            {
+                int c = y.Key.CompareTo(x.Key);
+                return c != 0 ? c : x.Value.CompareTo(y.Value);
+            });
+            foreach (KeyValuePair<double, double> c in candidates)
+            {
+                if (result.Count >= s.BestCount) break;
+                if (result.TrueForAll(delegate(Segment g) { return c.Value + len <= g.Start || c.Value >= g.Start + g.Length; }))
+                    result.Add(new Segment(c.Value, len));
+            }
+            result.Sort(delegate(Segment x, Segment y) { return x.Start.CompareTo(y.Start); });
+            return result;
+        }
+
         /// <summary>Ищет паузу в речи рядом с точкой разреза (анализируется только небольшое окно).</summary>
         public static double? FindPause(FFmpeg ff, string file, double at, double window)
         {

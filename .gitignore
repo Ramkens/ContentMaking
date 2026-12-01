@@ -1,0 +1,5 @@
+dist/
+*.log
+settings.ini
+*.mp4
+ffmpeg.exe

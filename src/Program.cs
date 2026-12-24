@@ -9,8 +9,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ContentMaker")]
 [assembly: AssemblyProduct("ContentMaker")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 
 namespace ContentMaker
 {
@@ -66,7 +66,12 @@ namespace ContentMaker
                     Console.WriteLine(engine.Preview(dir, null, 0.3, true));
                     return 0;
                 }
-                engine.Run();
+                using (var post = new PostWorker(Settings.Load(ini), new FFmpeg(path), engine.Log))
+                {
+                    post.Start();
+                    engine.Run();
+                    post.Finish();
+                }
                 engine.Log("Готово: " + engine.Done + ", пропущено: " + engine.Skipped + ", ошибок: " + engine.Failed);
                 return engine.Failed == 0 ? 0 : 2;
             }

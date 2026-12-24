@@ -11,7 +11,7 @@ using ContentMaker.Ui;
 
 namespace ContentMaker
 {
-    public class MainForm : Form
+    public partial class MainForm : Form
     {
         [DllImport("kernel32.dll")]
         static extern uint SetThreadExecutionState(uint flags);
@@ -43,10 +43,6 @@ namespace ContentMaker
         int _previewVersion;
         string _selectedVideo;
 
-        // список видео
-        DataGridView _grid;
-        Label _gridNote;
-
         Engine _engine;
         Thread _worker;
 
@@ -57,14 +53,14 @@ namespace ContentMaker
             _s.Sanitize();
             using (Graphics g = CreateGraphics()) Theme.Scale = Math.Max(1f, g.DpiX / 96f);
 
-            Text = "ContentMaker 2 - автонарезчик в TikTok / Shorts / Reels";
+            Text = "ContentMaker 3 - автонарезчик в TikTok / Shorts / Reels";
             AutoScaleMode = AutoScaleMode.None;
             Font = Theme.Normal;
             BackColor = Theme.Back;
             ForeColor = Theme.Text;
             Rectangle area = Screen.PrimaryScreen.WorkingArea;
             MinimumSize = new Size(Math.Min(Theme.Px(1000), area.Width), Math.Min(Theme.Px(640), area.Height));
-            ClientSize = new Size(Math.Min(Theme.Px(1220), area.Width - 20), Math.Min(Theme.Px(820), area.Height - 60));
+            ClientSize = new Size(Math.Min(Theme.Px(1280), area.Width - 20), Math.Min(Theme.Px(840), area.Height - 60));
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
 
@@ -77,11 +73,14 @@ namespace ContentMaker
             Controls.Add(nav);
             Controls.Add(_bottom);
 
-            BuildVideoPage();
+            BuildHomePage();
             BuildStylePage();
             BuildCutPage();
             BuildBannerPage();
+            BuildAutoPage();
+            BuildPlanPage();
             BuildExportPage();
+            InitDelay();
             foreach (Page p in _pages) { p.Visible = false; center.Controls.Add(p); }
 
             _previewTimer.Interval = 650;
@@ -91,15 +90,24 @@ namespace ContentMaker
             SyncAll();
             ShowPage(0);
 
-            Shown += delegate { ActiveControl = _start; RefreshVideos(); SchedulePreview(); };
+            Shown += delegate
+            {
+                ActiveControl = _start;
+                RefreshVideos();
+                RefreshPosts();
+                SchedulePreview();
+                if (_s.AutoRun && Directory.Exists(_s.InputDir)) StartWork();
+            };
             FormClosing += delegate
             {
                 _closing = true;
-                if (_grid.IsCurrentCellInEditMode) _grid.EndEdit();
                 TrySave();
+                _delay.Stop();
                 _previewTimer.Stop();
                 if (_previewEngine != null) _previewEngine.Cancel();
                 if (_engine != null) _engine.Cancel();
+                PostWorker post = _post;
+                if (post != null) post.Cancel();
                 if (_worker != null) _worker.Join(5000);
             };
         }
@@ -117,16 +125,15 @@ namespace ContentMaker
 
         Panel BuildNav()
         {
-            var nav = new Panel { Dock = DockStyle.Left, Width = Theme.Px(210), BackColor = Theme.Panel };
-            var logo = new Label { Text = "ContentMaker", Font = Theme.Title, ForeColor = Theme.Text, AutoSize = false,
-                                   Bounds = new Rectangle(Theme.Px(14), Theme.Px(12), Theme.Px(190), Theme.Px(32)) };
-            nav.Controls.Add(logo);
-            string[] names = { "Видео", "Стиль", "Нарезка", "Баннер", "Экспорт" };
-            string[] subs = { "откуда и куда", "как выглядит ролик", "как резать", "вставки и оверлей", "качество и пресеты" };
+            var nav = new Panel { Dock = DockStyle.Left, Width = Theme.Px(228), BackColor = Theme.Panel };
+            nav.Controls.Add(new Logo { Bounds = new Rectangle(Theme.Px(20), Theme.Px(18), Theme.Px(200), Theme.Px(48)) });
+            string[] names = { "Главная", "Стиль", "Нарезка", "Баннер", "Автоматизация", "Публикации", "Экспорт" };
+            string[] subs = { "видео и очередь", "как выглядит ролик", "как делить видео", "вставки и оверлей", "пусть работает само", "что и когда выложить", "качество и пресеты" };
+            string[] icons = { "home", "style", "cut", "banner", "auto", "plan", "export" };
             for (int i = 0; i < names.Length; i++)
             {
-                var b = new NavButton { Number = i + 1, Text = names[i], Sub = subs[i] };
-                b.SetBounds(0, Theme.Px(56) + i * Theme.Px(58), Theme.Px(210), Theme.Px(54));
+                var b = new NavButton { Icon = icons[i], Text = names[i], Sub = subs[i] };
+                b.SetBounds(0, Theme.Px(84) + i * Theme.Px(57), Theme.Px(228), Theme.Px(54));
                 int index = i;
                 b.Click += delegate { ShowPage(index); };
                 _nav.Add(b);
@@ -145,15 +152,18 @@ namespace ContentMaker
             _previewAt.Value = 30;
             _previewKind.IndexChanged += delegate { SchedulePreview(); };
             _previewAt.ValueChanged += delegate { SchedulePreview(); };
-            panel.Controls.AddRange(new Control[] { title, _phone, _previewKind, _previewAt });
+            var zones = new Toggle("Показать кнопки TikTok", null);
+            zones.CheckedChanged += delegate { _phone.SafeZones = zones.Checked; _phone.Invalidate(); };
+            panel.Controls.AddRange(new Control[] { title, _phone, _previewKind, _previewAt, zones });
             panel.Resize += delegate
             {
-                int pad = Theme.Px(14), w = panel.Width - pad * 2;
-                title.SetBounds(pad, Theme.Px(12), w, Theme.Px(26));
-                int controls = _previewKind.Height + _previewAt.Height + Theme.Px(22);
-                _phone.SetBounds(pad, Theme.Px(44), w, Math.Max(Theme.Px(100), panel.Height - Theme.Px(44) - controls));
+                int pad = Theme.Px(18), w = panel.Width - pad * 2;
+                title.SetBounds(pad, Theme.Px(16), w, Theme.Px(26));
+                int controls = _previewKind.Height + _previewAt.Height + zones.Height + Theme.Px(34);
+                _phone.SetBounds(pad, Theme.Px(50), w, Math.Max(Theme.Px(100), panel.Height - Theme.Px(50) - controls));
                 _previewKind.SetBounds(pad, _phone.Bottom + Theme.Px(8), w, _previewKind.Height);
-                _previewAt.SetBounds(pad, _previewKind.Bottom + Theme.Px(6), w, _previewAt.Height);
+                _previewAt.SetBounds(pad, _previewKind.Bottom + Theme.Px(8), w, _previewAt.Height);
+                zones.SetBounds(pad, _previewAt.Bottom + Theme.Px(2), w, zones.Height);
             };
             return panel;
         }
@@ -161,7 +171,7 @@ namespace ContentMaker
         Panel BuildBottom()
         {
             var panel = new Panel { Dock = DockStyle.Bottom, Height = Theme.Px(92), BackColor = Theme.Panel };
-            _start = new FlatButton("СТАРТ", 190) { Primary = true };
+            _start = new FlatButton("СТАРТ", 192) { Primary = true };
             _start.Height = Theme.Px(52);
             _stop = new FlatButton("Стоп", 90) { Enabled = false };
             _open = new FlatButton("Открыть результат", 160);
@@ -177,7 +187,7 @@ namespace ContentMaker
             panel.Controls.AddRange(new Control[] { _start, _stop, _open, _logButton, _bar, _status, _log });
             panel.Resize += delegate
             {
-                int pad = Theme.Px(14), w = panel.Width;
+                int pad = Theme.Px(18), w = panel.Width;
                 _start.SetBounds(pad, Theme.Px(20), _start.Width, _start.Height);
                 _stop.SetBounds(_start.Right + Theme.Px(10), Theme.Px(29), _stop.Width, _stop.Height);
                 _logButton.SetBounds(w - pad - _logButton.Width, Theme.Px(29), _logButton.Width, _logButton.Height);
@@ -205,17 +215,26 @@ namespace ContentMaker
                 _nav[i].Invalidate();
             }
             _pages[index].Relayout();
+            if (index == 5) RefreshPosts();
         }
 
         // =====================================================================
         //  Конструктор строк настроек
         // =====================================================================
 
+        /// <summary>Колесо мыши листает страницу под курсором, даже если выбран другой элемент.</summary>
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            foreach (Page p in _pages)
+                if (p.Visible && p.ClientRectangle.Contains(p.PointToClient(Cursor.Position))) p.Wheel(e.Delta);
+            base.OnMouseWheel(e);
+        }
+
         Page NewPage(string title, string about)
         {
             var p = new Page();
             _pages.Add(p);
-            p.Add(Caption(title, Theme.Title, Theme.Text, 32));
+            p.Add(Caption(title, Theme.Title, Theme.Text, 36));
             p.Add(Caption(about, Theme.Normal, Theme.Muted, 22));
             return p;
         }
@@ -227,9 +246,7 @@ namespace ContentMaker
 
         void Section(Page p, string text)
         {
-            Label l = Caption(text, Theme.Section, Theme.Text, 34);
-            l.TextAlign = ContentAlignment.BottomLeft;
-            p.Add(l);
+            p.AddHead(Caption(text, Theme.Section, Theme.Text, 26));
         }
 
         void Note(Page p, string text, int lines)
@@ -244,6 +261,7 @@ namespace ContentMaker
         {
             if (_syncing) return;
             if (relayout) foreach (Page p in _pages) if (p.Visible) p.Relayout();
+            UpdateHints();
             SchedulePreview();
         }
 
@@ -284,11 +302,24 @@ namespace ContentMaker
 
         static Panel Line(string title, Control input, params Control[] buttons)
         {
-            var panel = new Panel { Height = Theme.Px(title.Length > 0 ? 58 : 36) };
+            var panel = new Panel { Height = Theme.Px(title.Length > 0 ? 60 : 38) };
             var label = Caption(title, Theme.Normal, Theme.Text, 20);
             panel.Controls.Add(label);
             panel.Controls.Add(input);
             panel.Controls.AddRange(buttons);
+            var edit = input as TextBox;
+            Rectangle field = Rectangle.Empty;
+            // Стандартная рамка поля грубая - рисуем свою, закруглённую.
+            panel.Paint += delegate(object o, PaintEventArgs e)
+            {
+                if (edit == null) return;
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                var r = new RectangleF(field.X + 0.5f, field.Y + 0.5f, field.Width - 1.5f, field.Height - 1.5f);
+                Theme.Fill(e.Graphics, Theme.Card, r, Theme.Px(9));
+                Theme.Outline(e.Graphics, edit.Focused ? Theme.Accent : Theme.Border, r, Theme.Px(9), 1);
+            };
+            input.GotFocus += delegate { panel.Invalidate(); };
+            input.LostFocus += delegate { panel.Invalidate(); };
             int top = Theme.Px(title.Length > 0 ? 22 : 0);
             panel.Resize += delegate
             {
@@ -296,18 +327,23 @@ namespace ContentMaker
                 int right = panel.Width;
                 for (int i = buttons.Length - 1; i >= 0; i--)
                 {
-                    buttons[i].SetBounds(right - buttons[i].Width, top, buttons[i].Width, Theme.Px(32));
+                    buttons[i].SetBounds(right - buttons[i].Width, top, buttons[i].Width, Theme.Px(34));
                     right -= buttons[i].Width + Theme.Px(8);
                 }
-                if (input is TextBox && ((TextBox)input).Multiline) input.SetBounds(0, top, right, panel.Height - top);
+                bool tall = edit != null && edit.Multiline;
+                int inside = Theme.Px(11);
+                field = new Rectangle(0, top, right, tall ? panel.Height - top : Theme.Px(34));
+                if (tall) input.SetBounds(inside, top + Theme.Px(7), right - inside * 2, field.Height - Theme.Px(14));
+                else if (edit != null) input.SetBounds(inside, top + (field.Height - input.PreferredSize.Height) / 2, right - inside * 2, input.PreferredSize.Height);
                 else input.SetBounds(0, top + Math.Max(0, (Theme.Px(32) - input.PreferredSize.Height) / 2), right, input.PreferredSize.Height);
+                panel.Invalidate();
             };
             return panel;
         }
 
         static TextBox Box()
         {
-            return new TextBox { BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Normal };
+            return new TextBox { BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.None, Font = Theme.Normal };
         }
 
         TextBox Input(Page p, string title, string field, int lines)
@@ -315,7 +351,7 @@ namespace ContentMaker
             TextBox box = Box();
             if (lines > 1) { box.Multiline = true; box.AcceptsReturn = true; }
             Panel line = Line(title, box);
-            if (lines > 1) line.Height = Theme.Px(24 + 22 * lines);
+            if (lines > 1) line.Height = Theme.Px(40 + 20 * lines);
             p.Add(line);
             FieldInfo f = Field(field);
             _sync.Add(delegate { box.Text = ((string)f.GetValue(_s)).Replace("\n", Environment.NewLine); });
@@ -419,255 +455,6 @@ namespace ContentMaker
         static string Pct(double v) { return v + "%"; }
 
         // =====================================================================
-        //  Страницы
-        // =====================================================================
-
-        void BuildVideoPage()
-        {
-            Page p = NewPage("Видео", "Выбери папки и жми СТАРТ. Папку можно просто перетащить в окно.");
-            PathInput(p, "Папка со скачанными видео", "InputDir", false, true, delegate { RefreshVideos(); SchedulePreview(); });
-            PathInput(p, "Куда сохранять готовые ролики", "OutputDir", false, true, null);
-
-            Section(p, "Очередь");
-            _gridNote = p.Add(Caption("", Theme.Small, Theme.Muted, 20));
-            _grid = new DataGridView
-            {
-                Height = Theme.Px(210), AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
-                RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false,
-                BackgroundColor = Theme.Panel, BorderStyle = BorderStyle.None, GridColor = Theme.Border, EnableHeadersVisualStyles = false,
-                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, EditMode = DataGridViewEditMode.EditOnEnter,
-                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing, ColumnHeadersHeight = Theme.Px(30)
-            };
-            _grid.RowTemplate.Height = Theme.Px(28);
-            _grid.DefaultCellStyle.BackColor = Theme.Card;
-            _grid.DefaultCellStyle.ForeColor = Theme.Text;
-            _grid.DefaultCellStyle.SelectionBackColor = Theme.AccentSoft;
-            _grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
-            _grid.ColumnHeadersDefaultCellStyle.BackColor = Theme.Panel;
-            _grid.ColumnHeadersDefaultCellStyle.ForeColor = Theme.Muted;
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Файл", ReadOnly = true, FillWeight = 50, SortMode = DataGridViewColumnSortMode.NotSortable });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Своя подпись вместо названия (по желанию)", FillWeight = 50, SortMode = DataGridViewColumnSortMode.NotSortable });
-            _grid.CellEndEdit += delegate(object o, DataGridViewCellEventArgs e)
-            {
-                if (e.ColumnIndex != 1 || e.RowIndex < 0) return;
-                var file = (string)_grid.Rows[e.RowIndex].Tag;
-                try { Titles.Set(file, Convert.ToString(_grid.Rows[e.RowIndex].Cells[1].Value)); SchedulePreview(); }
-                catch (Exception ex) { Append("Не удалось сохранить подпись: " + ex.Message); }
-            };
-            _grid.SelectionChanged += delegate
-            {
-                if (_syncing || _grid.CurrentRow == null) return;
-                var file = (string)_grid.CurrentRow.Tag;
-                if (file == _selectedVideo) return;
-                _selectedVideo = file;
-                SchedulePreview();
-            };
-            p.Add(_grid);
-            var refresh = new FlatButton("Обновить список", 150);
-            refresh.Click += delegate { RefreshVideos(); SchedulePreview(); };
-            var openIn = new FlatButton("Открыть папку", 140);
-            openIn.Click += delegate { OpenFolder(_s.InputDir); };
-            p.Add(Buttons(refresh, openIn));
-
-            Section(p, "Автоконтент");
-            Switch(p, "Следить за папкой", "WatchFolder", "Скачал новое видео - оно само нарежется");
-            Switch(p, "Пропускать готовые части", "SkipExisting", "Продолжает с места остановки. Выключи, чтобы переделать");
-            Switch(p, "Убирать обработанные видео в подпапку \"_готово\"", "MoveDone", null);
-        }
-
-        void BuildStylePage()
-        {
-            Page p = NewPage("Стиль", "Выбери режим - справа сразу видно, что получится.");
-            var cards = p.Add(new ModeCards());
-            _sync.Add(delegate { cards.Value = _s.Mode; });
-            cards.ValueChanged += delegate { if (_syncing) return; _s.Mode = cards.Value; Changed(true); };
-
-            // --- классика ---
-            p.Condition = delegate { return _s.Mode == "classic"; };
-            Section(p, "Название и номер части");
-            Input(p, "Подпись части:  {n} - номер, {total} - всего", "PartTemplate", 1);
-            Range(p, "Размер названия", "TitleSize", 30, 160, 2, null, null);
-            ColorPick(p, "Цвет названия", "TitleColor");
-            Range(p, "Размер подписи части", "PartSize", 30, 200, 2, null, null);
-            ColorPick(p, "Цвет подписи части", "PartColor");
-            Section(p, "Видео и фон");
-            Range(p, "Приближение видео", "Zoom", 100, 250, 5, Pct, "100% - целиком по ширине, больше - крупнее с обрезкой боков");
-            Pick(p, "Фон", "Background", new[] { "Размытое видео", "Чёрный", "Своя картинка" }, new[] { "blur", "black", "image" });
-            p.Condition = delegate { return _s.Mode == "classic" && _s.Background == "image"; };
-            PathInput(p, "Картинка фона", "BackgroundImage", true, false, null);
-
-            // --- подпись для split и facecam ---
-            p.Condition = delegate { return _s.Mode != "classic"; };
-            Section(p, "Подпись на видео");
-            Input(p, "Текст:  {title} - название,  {n} - номер части,  {total} - всего", "Caption", 3);
-            Range(p, "Размер текста", "CaptionSize", 30, 150, 2, null, null);
-            ColorPick(p, "Цвет текста", "CaptionColor");
-            p.Condition = delegate { return _s.Mode == "split"; };
-            Range(p, "Высота подписи на экране", "CaptionY", 0, 45, 1, Pct, null);
-
-            // --- split ---
-            Section(p, "Верх: твоё видео");
-            Range(p, "Сколько экрана занимает", "SplitTop", 35, 70, 1, Pct, null);
-            Pick(p, "Как вписать", "SplitView", new[] { "Целиком, фон размыт", "Целиком, фон чёрный", "Заполнить с обрезкой" }, new[] { "fit", "black", "fill" });
-            p.Condition = delegate { return _s.Mode == "split" && _s.SplitView != "fill"; };
-            Range(p, "Положение видео в верхнем блоке", "SplitVideoY", 0, 100, 1, Pct, "0% - у самого верха, 100% - вплотную к нижнему ролику");
-            p.Condition = delegate { return _s.Mode == "split" && _s.SplitView == "fill"; };
-            Range(p, "Какую часть кадра оставить", "FocusX", 0, 100, 1, delegate(double v) { return v < 35 ? "левее " + v : v > 65 ? "правее " + v : "центр " + v; }, null);
-            p.Condition = delegate { return _s.Mode == "split"; };
-            Section(p, "Низ: ролик для удержания внимания");
-            Pick(p, "Откуда брать", "BottomSource", new[] { "Генератор (встроенный)", "Свои видео" }, new[] { "generator", "file" });
-            p.Condition = delegate { return _s.Mode == "split" && _s.BottomSource == "generator"; };
-            var styleValues = new List<string> { "random" };
-            styleValues.AddRange(Generator.Styles);
-            var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Theme.Card, ForeColor = Theme.Text };
-            combo.Items.Add("Случайный каждый раз");
-            combo.Items.AddRange(Generator.StyleNames);
-            _sync.Add(delegate { combo.SelectedIndex = Math.Max(0, styleValues.IndexOf(_s.GeneratorStyle)); });
-            combo.SelectedIndexChanged += delegate { if (_syncing) return; _s.GeneratorStyle = styleValues[combo.SelectedIndex]; Changed(false); };
-            var make = new FlatButton("Создать новые", 140);
-            make.Click += delegate { GenerateClips(); };
-            var folder = new FlatButton("Папка", 80);
-            folder.Click += delegate { string d = Path.Combine(_appDir, "retention"); Directory.CreateDirectory(d); OpenFolder(d); };
-            p.Add(Line("Вид ролика", combo, make, folder));
-            Note(p, "Ролики рисует сама программа - они уникальные и без чужих авторских прав. Если готовых нет, создадутся при старте.", 2);
-            p.Condition = delegate { return _s.Mode == "split" && _s.BottomSource == "file"; };
-            PathInput(p, "Файл или папка с роликами (берётся случайный, с случайного места)", "BottomPath", true, true, null);
-            p.Condition = delegate { return _s.Mode == "split"; };
-            Switch(p, "Замораживать низ во время баннера", "FreezeBottom", null);
-
-            // --- facecam ---
-            p.Condition = delegate { return _s.Mode == "facecam"; };
-            Section(p, "Вебка (верх)");
-            var camPick = new FlatButton("Выделить вебку на кадре...", 230);
-            camPick.Click += delegate { PickRegion(true); };
-            p.Add(Buttons(camPick));
-            Note(p, "Обведи мышкой лицо стримера - оно встанет крупно сверху.", 1);
-            Pick(p, "Как вписать вебку", "CamFit", new[] { "Заполнить блок", "Выделенное целиком" }, new[] { "fill", "fit" });
-            Range(p, "Высота блока с вебкой", "CamTop", 25, 55, 1, Pct, null);
-            Section(p, "Видео / игра (низ)");
-            var gamePick = new FlatButton("Выделить область видео...", 230);
-            gamePick.Click += delegate { PickRegion(false); };
-            var whole = new FlatButton("Весь кадр", 110);
-            whole.Click += delegate { _s.GameX = 0; _s.GameY = 0; _s.GameW = 100; _s.GameH = 100; Changed(false); };
-            p.Add(Buttons(gamePick, whole));
-            Note(p, "Обведи ту часть кадра, которая должна быть в нижнем блоке.", 1);
-            Pick(p, "Как вписать видео", "GameFit", new[] { "Выделенное целиком", "Заполнить блок" }, new[] { "fit", "fill" });
-            p.Condition = delegate { return _s.Mode == "facecam" && _s.GameFit == "fill"; };
-            Range(p, "Какую часть оставить при обрезке", "GameFocusX", 0, 100, 1, null, "0 - левый край, 50 - центр, 100 - правый");
-
-            // --- общее ---
-            p.Condition = null;
-            Section(p, "Общее");
-            var fonts = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Theme.Card, ForeColor = Theme.Text };
-            foreach (FontFamily f in FontFamily.Families) fonts.Items.Add(f.Name);
-            _sync.Add(delegate { if (!fonts.Items.Contains(_s.FontName)) fonts.Items.Insert(0, _s.FontName); fonts.SelectedItem = _s.FontName; });
-            fonts.SelectedIndexChanged += delegate { if (_syncing) return; _s.FontName = (string)fonts.SelectedItem; Changed(false); };
-            p.Add(Line("Шрифт", fonts));
-            Switch(p, "Чёрная плашка под текстом", "TextPlate", "Вместо обводки");
-            Switch(p, "Полоса прогресса", "ProgressBar", "Помогает досматривать до конца");
-            p.Condition = delegate { return _s.ProgressBar; };
-            ColorPick(p, "Цвет полосы", "ProgressColor");
-            p.Condition = null;
-            Input(p, "Водяной знак, например @твой_ник (можно пусто)", "Watermark", 1);
-            p.Condition = delegate { return _s.Watermark.Trim().Length > 0; };
-            Range(p, "Высота водяного знака", "WatermarkY", 0, 94, 1, Pct, null);
-            p.Condition = null;
-            Switch(p, "Повышать чёткость", "Sharpen", "Полезно для видео 720p и мутных стримов");
-            Switch(p, "Убирать ID из названия", "StripVideoId", "Например [dQw4w9WgXcQ] в конце имени файла");
-        }
-
-        void BuildCutPage()
-        {
-            Page p = NewPage("Нарезка", "Как делить длинное видео на ролики.");
-            Pick(p, "Что брать", "CutMode", new[] { "Всё видео по частям", "Только лучшие моменты" }, new[] { "all", "best" });
-            p.Condition = delegate { return _s.CutMode == "best"; };
-            Note(p, "Программа находит самые громкие отрезки (крики, смех, замесы) - удобно для многочасовых стримов.", 2);
-            Range(p, "Сколько моментов из одного видео", "BestCount", 1, 40, 1, null, null);
-            p.Condition = null;
-            Range(p, "Длина ролика (без баннера)", "PartSeconds", 15, 600, 5, delegate(double v) { return v < 60 ? v + " с" : (int)v / 60 + " мин " + (int)v % 60 + " с"; },
-                  "TikTok платит за ролики длиннее минуты");
-            p.Condition = delegate { return _s.CutMode == "all"; };
-            Switch(p, "Равные части", "EqualParts", "Длина подстроится так, чтобы все части были одинаковыми");
-            Range(p, "Короткий хвост приклеивать к прошлой части", "MinTailSeconds", 0, 120, 5, Sec, null);
-            p.Condition = null;
-            Switch(p, "Резать в паузах речи", "CutOnSilence", "Фразы не обрываются на полуслове");
-            p.Condition = delegate { return _s.CutOnSilence; };
-            Range(p, "Насколько можно сдвигать разрез", "SilenceWindow", 1, 20, 1, delegate(double v) { return "±" + v + " с"; }, null);
-            p.Condition = null;
-            Range(p, "Пропустить в начале (интро)", "SkipStartSeconds", 0, 900, 5, Sec, null);
-            Range(p, "Пропустить в конце", "SkipEndSeconds", 0, 900, 5, Sec, null);
-            Range(p, "Скорость видео", "Speed", 0.75, 1.5, 0.05, delegate(double v) { return v.ToString("0.00") + "x"; }, null);
-            Switch(p, "Выравнивать громкость", "NormalizeAudio", "Все ролики звучат одинаково громко");
-        }
-
-        void BuildBannerPage()
-        {
-            string[] keyNames = { "Авто", "Не вырезать", "Зелёный", "Синий", "Свой цвет" };
-            string[] keys = { "auto", "off", "green", "blue", "custom" };
-            Page p = NewPage("Баннер", "Баннер по центру: видео замирает, баннер идёт, потом видео продолжается.");
-            Switch(p, "Вставлять баннер", "BannerEnabled", null);
-            p.Condition = delegate { return _s.BannerEnabled; };
-            PathInput(p, "Видео / GIF / картинка. Папка - каждый раз случайный", "BannerPath", true, true, delegate { _previewKind.Index = 1; });
-            Pick(p, "Зелёный / синий фон", "BannerKey", keyNames, keys);
-            Note(p, "\"Авто\" само понимает, что баннер на грин- или блю-скрине, и вырезает фон.", 1);
-            Range(p, "Когда появляется", "BannerPosition", 0, 100, 1, delegate(double v) { return v + "% ролика"; }, null);
-            Range(p, "Случайный разброс", "BannerJitter", 0, 30, 1, delegate(double v) { return "±" + v + "%"; }, null);
-            Range(p, "Ширина баннера", "BannerWidth", 20, 100, 1, Pct, null);
-            Range(p, "Положение по высоте", "BannerY", 0, 100, 1, Pct, "50% - ровно по центру");
-            Range(p, "Затемнить замерший кадр", "BannerDim", 0, 90, 5, Pct, null);
-            Range(p, "Длительность картинки или GIF", "BannerImageSeconds", 1, 20, 0.5, Sec, null);
-            Switch(p, "Звук баннера", "BannerSound", null);
-            p.Condition = delegate { return _s.BannerEnabled && _s.BannerSound; };
-            Range(p, "Громкость баннера", "BannerVolume", 0, 200, 5, Pct, null);
-            p.Condition = delegate { return _s.BannerEnabled; };
-            Range(p, "В какие части вставлять", "BannerEveryNth", 1, 10, 1, delegate(double v) { return v <= 1 ? "во все" : "каждую " + v + "-ю"; }, null);
-
-            p.Condition = null;
-            Section(p, "Зацикленный оверлей");
-            Switch(p, "Крутить картинку / видео весь ролик", "OverlayEnabled", "Без звука, не замирает во время баннера");
-            p.Condition = delegate { return _s.OverlayEnabled; };
-            PathInput(p, "Файл оверлея", "OverlayPath", true, false, null);
-            Pick(p, "Зелёный / синий фон", "OverlayKey", keyNames, keys);
-            Range(p, "По горизонтали", "OverlayX", 0, 100, 1, Pct, "0 - слева, 100 - справа");
-            Range(p, "По вертикали", "OverlayY", 0, 100, 1, Pct, "0 - сверху, 100 - снизу");
-            Range(p, "Ширина", "OverlayWidth", 5, 100, 1, Pct, null);
-            Range(p, "Непрозрачность", "OverlayOpacity", 10, 100, 5, Pct, null);
-
-            p.Condition = delegate { return (_s.BannerEnabled && _s.BannerKey != "off") || (_s.OverlayEnabled && _s.OverlayKey != "off"); };
-            Section(p, "Тонкая настройка вырезания");
-            Range(p, "Сила вырезания", "ChromaStrength", 5, 40, 1, null, "Остался фон - прибавь. Пропадают куски баннера - убавь");
-            p.Condition = delegate { return (_s.BannerEnabled && _s.BannerKey == "custom") || (_s.OverlayEnabled && _s.OverlayKey == "custom"); };
-            ColorPick(p, "Свой цвет фона", "ChromaColor");
-        }
-
-        void BuildExportPage()
-        {
-            Page p = NewPage("Экспорт", "Качество, скорость и сохранённые настройки.");
-            Pick(p, "Качество", "Quality", new[] { "Максимальное", "Высокое", "Быстрое" }, new[] { "max", "high", "fast" });
-            var size = p.Add(new Segments("Разрешение", new[] { "1080 x 1920", "1440 x 2560", "720 x 1280" }));
-            int[] widths = { 1080, 1440, 720 };
-            _sync.Add(delegate { size.Index = Math.Max(0, Array.IndexOf(widths, _s.Width)); });
-            size.IndexChanged += delegate { if (_syncing) return; _s.Width = widths[size.Index]; _s.Height = _s.Width * 16 / 9; Changed(false); };
-            Pick(p, "Кадров в секунду", "Fps", new[] { "Как в видео", "30", "60" }, new[] { "0", "30", "60" });
-            Pick(p, "Кто кодирует", "Encoder", new[] { "Авто", "NVIDIA", "Intel", "AMD", "Процессор" }, new[] { "auto", "nvenc", "qsv", "amf", "cpu" });
-            Range(p, "Роликов одновременно", "Parallel", 0, 6, 1, delegate(double v) { return v < 1 ? "авто" : v.ToString(); }, "Если ноутбук греется или тормозит - поставь 1");
-            Switch(p, "Аппаратное декодирование", "HwDecode", null);
-            Switch(p, "Низкий приоритет", "LowPriority", "Ноутбуком можно пользоваться во время рендера");
-            Switch(p, "Выключить компьютер после завершения", "ShutdownWhenDone", null);
-            Section(p, "Описание к роликам");
-            Switch(p, "Создавать .txt с описанием для каждой части", "WriteCaptions", null);
-            Input(p, "Хэштеги", "Hashtags", 1);
-
-            Section(p, "Пресеты");
-            Note(p, "Сохрани настройки под каждый канал и переключайся в один клик. Папки с видео тоже запоминаются.", 1);
-            var save = new FlatButton("Сохранить пресет...", 180);
-            save.Click += delegate { SavePreset(); };
-            var load = new FlatButton("Загрузить пресет...", 180);
-            load.Click += delegate { LoadPreset(); };
-            p.Add(Buttons(save, load));
-        }
-
-        // =====================================================================
         //  Действия
         // =====================================================================
 
@@ -689,27 +476,6 @@ namespace ContentMaker
                 SchedulePreview();
             };
             foreach (Control child in c.Controls) EnableDrop(child);
-        }
-
-        void RefreshVideos()
-        {
-            if (_grid.IsCurrentCellInEditMode) _grid.EndEdit();
-            bool was = _syncing;
-            _syncing = true;
-            _grid.Rows.Clear();
-            List<string> list = new List<string>();
-            try { if (Directory.Exists(_s.InputDir)) list = Engine.ListVideos(_s.InputDir); }
-            catch (Exception ex) { Append(ex.Message); }
-            foreach (string f in list)
-            {
-                int i = _grid.Rows.Add(Path.GetFileName(f), Titles.Get(f) ?? "");
-                _grid.Rows[i].Tag = f;
-                if (f == _selectedVideo) _grid.CurrentCell = _grid.Rows[i].Cells[0];
-            }
-            if (!list.Contains(_selectedVideo)) _selectedVideo = list.Count > 0 ? list[0] : null;
-            _gridNote.Text = list.Count > 0 ? "Видео в папке: " + list.Count + ". Выбранное показывается в предпросмотре."
-                                            : "Пока пусто: выбери папку, где лежат видео.";
-            _syncing = was;
         }
 
         void TrySave()
@@ -743,6 +509,7 @@ namespace ContentMaker
                     _s.Sanitize();
                     SyncAll();
                     RefreshVideos();
+                    RefreshPosts();
                     SchedulePreview();
                     _status.Text = "Пресет загружен";
                 }
@@ -828,9 +595,8 @@ namespace ContentMaker
 
         // ---------- рендер ----------
 
-        void StartWork()
+        void StartNow()
         {
-            if (_grid.IsCurrentCellInEditMode) _grid.EndEdit();
             if (_s.OutputDir.Length == 0 && Directory.Exists(_s.InputDir))
             {
                 _s.OutputDir = Path.Combine(_s.InputDir, "Готовые ролики");
@@ -840,7 +606,19 @@ namespace ContentMaker
             Job(delegate(Engine engine)
             {
                 var watch = Stopwatch.StartNew();
-                engine.Run();
+                using (var post = new PostWorker(_s, MakeFFmpeg(), engine.Log))
+                {
+                    post.Changed = delegate { Ui(delegate { RefreshPosts(); if (!_title.Focused) RefreshVideos(); }); };
+                    _post = post;
+                    try
+                    {
+                        post.Start();
+                        engine.Run();
+                        engine.Progress(1, "Делаю обложки и план публикаций...");
+                        post.Finish();
+                    }
+                    finally { _post = null; }
+                }
                 return "Завершено за " + watch.Elapsed.ToString(@"hh\:mm\:ss") + ". Готово: " + engine.Done + ", пропущено: " + engine.Skipped + ", ошибок: " + engine.Failed;
             }, delegate(Engine engine)
             {
@@ -927,8 +705,7 @@ namespace ContentMaker
             _start.Enabled = !busy;
             _stop.Enabled = busy;
             foreach (Page p in _pages) Lock(p, !busy);
-            _grid.ReadOnly = busy;
-            if (!busy) _grid.Columns[0].ReadOnly = true;
+            if (!busy) ShowTitle();
         }
 
         /// <summary>Блокирует только кнопки и поля: выключенные надписи на тёмном фоне выглядят грязно.</summary>
@@ -936,7 +713,7 @@ namespace ContentMaker
         {
             foreach (Control c in parent.Controls)
             {
-                if (c is Label || c is DataGridView) continue;
+                if (c is Label || c is RowList || c is ThinBar || c is StepTiles || c is CutBar) continue;
                 if (c is Panel) Lock(c, enabled);
                 else c.Enabled = enabled;
             }
@@ -944,9 +721,12 @@ namespace ContentMaker
 
         void StopWork()
         {
+            if (_delay.Enabled) { EndDelay(); _status.Text = "Отложенный старт отменён"; return; }
             _stop.Enabled = false;
             _status.Text = "Останавливаю...";
             if (_engine != null) _engine.Cancel();
+            PostWorker post = _post;
+            if (post != null) post.Cancel();
         }
 
         static void KeepAwake(bool on)
@@ -959,7 +739,7 @@ namespace ContentMaker
         /// <summary>Выделение мышкой: cam = вебка, иначе область видео.</summary>
         void PickRegion(bool cam)
         {
-            if (_selectedVideo == null || !File.Exists(_selectedVideo)) { Fail("Сначала выбери папку с видео на странице \"Видео\"."); return; }
+            if (_selectedVideo == null || !File.Exists(_selectedVideo)) { Fail("Сначала выбери папку с видео на главной."); return; }
             string png = Path.Combine(Path.GetTempPath(), "ContentMaker_frame_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".png");
             try
             {

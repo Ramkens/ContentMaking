@@ -414,7 +414,7 @@ namespace ContentMaker.Ui
             int side = Theme.Px(24), pad = Theme.Px(20), gap = Theme.Px(8);
             int width = Math.Max(Theme.Px(240), Math.Min(Theme.Px(820), Width - side * 2));
             int y = Theme.Px(18) - _offset;
-            float top = -1;
+            float top = float.NaN;   // верх открытой карточки
             _cards.Clear();
             foreach (Item i in _items)
             {
@@ -423,7 +423,7 @@ namespace ContentMaker.Ui
                 if (!show) continue;
                 if (i.Head)
                 {
-                    if (top != -1) { _cards.Add(new RectangleF(side, top, width, y - top + Theme.Px(8))); y += Theme.Px(24); }
+                    if (!float.IsNaN(top)) { _cards.Add(new RectangleF(side, top, width, y - top + Theme.Px(8))); y += Theme.Px(24); }
                     else y += Theme.Px(6);
                     top = y;
                     y += Theme.Px(14);
@@ -432,7 +432,7 @@ namespace ContentMaker.Ui
                 i.Control.SetBounds(side + inner, y, width - inner * 2, i.Control.Height);
                 y += i.Control.Height + gap;
             }
-            if (top != -1) { _cards.Add(new RectangleF(side, top, width, y - top + Theme.Px(8))); y += Theme.Px(8); }
+            if (!float.IsNaN(top)) { _cards.Add(new RectangleF(side, top, width, y - top + Theme.Px(8))); y += Theme.Px(8); }
             _content = y + _offset + Theme.Px(18);
         }
 

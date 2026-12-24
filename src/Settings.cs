@@ -120,6 +120,19 @@ namespace ContentMaker
         public bool LowPriority = true;
         public bool ShutdownWhenDone = false;
 
+        // Автоматизация
+        public bool AutoRun = false;         // начинать работу сразу при открытии программы
+        public bool DelayStart = false;      // СТАРТ ждёт указанного времени
+        public double StartHour = 2;         // 2 = 02:00, 2.5 = 02:30
+        public bool MakeCovers = true;       // обложка .jpg рядом с каждой частью
+        public bool SmartTags = true;        // хэштеги из слов названия
+
+        // План публикаций
+        public bool ScheduleEnabled = true;
+        public int PostsPerDay = 3;
+        public double PostFrom = 10;
+        public double PostTo = 21;
+
         const char NewLineMark = '\u00B6';
 
         public Settings Clone()
@@ -207,6 +220,10 @@ namespace ContentMaker
             OverlayOpacity = Clamp(OverlayOpacity, 5, 100);
             ChromaStrength = Clamp(ChromaStrength, 3, 45);
             Parallel = Clamp(Parallel, 0, 8);
+            StartHour = Clamp(StartHour, 0, 23.5);
+            PostsPerDay = Clamp(PostsPerDay, 1, 12);
+            PostFrom = Clamp(PostFrom, 0, 23);
+            PostTo = Clamp(PostTo, PostFrom, 23.5);
         }
 
         static int Even(int v) { return v - (v % 2); }

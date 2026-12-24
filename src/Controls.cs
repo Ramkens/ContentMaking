@@ -10,20 +10,25 @@ namespace ContentMaker.Ui
     public static class Theme
     {
         public static float Scale = 1f;
-        public static readonly Color Back = Color.FromArgb(15, 17, 21);
-        public static readonly Color Panel = Color.FromArgb(22, 25, 32);
-        public static readonly Color Card = Color.FromArgb(33, 37, 48);
-        public static readonly Color CardHover = Color.FromArgb(43, 48, 62);
-        public static readonly Color Border = Color.FromArgb(52, 58, 74);
-        public static readonly Color Text = Color.FromArgb(237, 239, 243);
-        public static readonly Color Muted = Color.FromArgb(143, 151, 168);
+        public static readonly Color Back = Color.FromArgb(12, 13, 18);
+        public static readonly Color Panel = Color.FromArgb(18, 20, 27);
+        public static readonly Color Surface = Color.FromArgb(24, 27, 36);     // карточка раздела
+        public static readonly Color Line = Color.FromArgb(35, 39, 51);        // её граница
+        public static readonly Color Card = Color.FromArgb(36, 40, 53);        // поля и кнопки
+        public static readonly Color CardHover = Color.FromArgb(46, 51, 67);
+        public static readonly Color Border = Color.FromArgb(56, 62, 80);
+        public static readonly Color Text = Color.FromArgb(240, 242, 246);
+        public static readonly Color Muted = Color.FromArgb(150, 158, 176);
         public static readonly Color Accent = Color.FromArgb(255, 45, 85);
-        public static readonly Color AccentSoft = Color.FromArgb(70, 28, 44);
+        public static readonly Color Accent2 = Color.FromArgb(255, 122, 61);
+        public static readonly Color AccentSoft = Color.FromArgb(62, 27, 42);
+        public static readonly Color Good = Color.FromArgb(74, 222, 146);
+        public static readonly Color GoodSoft = Color.FromArgb(24, 58, 46);
 
         public static Font Normal = new Font("Segoe UI", 9.5f);
         public static Font Small = new Font("Segoe UI", 8.5f);
         public static Font Bold = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        public static Font Title = new Font("Segoe UI", 15f, FontStyle.Bold);
+        public static Font Title = new Font("Segoe UI", 17f, FontStyle.Bold);
         public static Font Section = new Font("Segoe UI", 11f, FontStyle.Bold);
 
         public static int Px(int v) { return (int)Math.Round(v * Scale); }
@@ -44,6 +49,14 @@ namespace ContentMaker.Ui
         {
             using (GraphicsPath p = Round(r, radius))
             using (var b = new SolidBrush(c)) g.FillPath(b, p);
+        }
+
+        /// <summary>Фирменная заливка: от розового к оранжевому.</summary>
+        public static void Gradient(Graphics g, RectangleF r, float radius)
+        {
+            if (r.Width < 1 || r.Height < 1) return;
+            using (GraphicsPath p = Round(r, radius))
+            using (var b = new LinearGradientBrush(RectangleF.Inflate(r, 1, 1), Accent, Accent2, LinearGradientMode.Horizontal)) g.FillPath(b, p);
         }
 
         public static void Outline(Graphics g, Color c, RectangleF r, float radius, float width)
@@ -80,7 +93,7 @@ namespace ContentMaker.Ui
         protected Graphics Prepare(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(Parent != null ? Parent.BackColor : Theme.Back);
+            g.Clear(BackColor);   // берётся у родителя, если не задан свой
             g.SmoothingMode = SmoothingMode.AntiAlias;
             return g;
         }
@@ -101,9 +114,17 @@ namespace ContentMaker.Ui
         {
             Graphics g = Prepare(e);
             var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            Color fill = !Enabled ? Theme.Panel : Primary ? (Hover ? Color.FromArgb(255, 82, 115) : Theme.Accent) : (Hover ? Theme.CardHover : Theme.Card);
-            Theme.Fill(g, fill, r, Theme.Px(8));
-            if (!Primary || !Enabled) Theme.Outline(g, Focused ? Theme.Accent : Theme.Border, r, Theme.Px(8), 1);
+            float radius = Theme.Px(Primary ? 14 : 9);
+            if (Primary && Enabled)
+            {
+                Theme.Gradient(g, r, radius);
+                if (Hover || Focused) Theme.Fill(g, Color.FromArgb(34, 255, 255, 255), r, radius);
+            }
+            else
+            {
+                Theme.Fill(g, !Enabled ? BackColor : Hover ? Theme.CardHover : Theme.Card, r, radius);
+                Theme.Outline(g, !Enabled ? Theme.Line : Focused ? Theme.Accent : Theme.Border, r, radius, 1);
+            }
             Theme.Write(g, Text, Primary ? Theme.Section : Theme.Normal, Enabled ? Theme.Text : Theme.Muted, ClientRectangle,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
@@ -117,7 +138,7 @@ namespace ContentMaker.Ui
 
     public class NavButton : Painted
     {
-        public int Number;
+        public string Icon = "";
         public bool Active;
         public string Sub = "";
 
@@ -126,16 +147,21 @@ namespace ContentMaker.Ui
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = Prepare(e);
-            var r = new RectangleF(Theme.Px(8), Theme.Px(3), Width - Theme.Px(16), Height - Theme.Px(6));
-            if (Active) Theme.Fill(g, Theme.AccentSoft, r, Theme.Px(10));
-            else if (Hover) Theme.Fill(g, Theme.Card, r, Theme.Px(10));
-            int d = Theme.Px(26);
-            var circle = new Rectangle(Theme.Px(16), (Height - d) / 2, d, d);
-            using (var b = new SolidBrush(Active ? Theme.Accent : Theme.Card)) g.FillEllipse(b, circle);
-            Theme.Write(g, Number.ToString(), Theme.Bold, Theme.Text, circle, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            int x = circle.Right + Theme.Px(10);
-            Theme.Write(g, Text, Theme.Bold, Theme.Text, new Rectangle(x, Theme.Px(8), Width - x - Theme.Px(8), Theme.Px(20)), TextFormatFlags.EndEllipsis);
-            Theme.Write(g, Sub, Theme.Small, Theme.Muted, new Rectangle(x, Theme.Px(28), Width - x - Theme.Px(8), Theme.Px(18)), TextFormatFlags.EndEllipsis);
+            var r = new RectangleF(Theme.Px(10), Theme.Px(2), Width - Theme.Px(20), Height - Theme.Px(4));
+            if (Active) Theme.Fill(g, Theme.AccentSoft, r, Theme.Px(12));
+            else if (Hover) Theme.Fill(g, Theme.Surface, r, Theme.Px(12));
+            if (Focused && !Active) Theme.Outline(g, Theme.Border, r, Theme.Px(12), 1);
+            int d = Theme.Px(22);
+            Icons.Draw(g, Icon, new RectangleF(Theme.Px(24), (Height - d) / 2f, d, d), Active ? Theme.Accent : Hover ? Theme.Text : Theme.Muted);
+            int x = Theme.Px(58);
+            Theme.Write(g, Text, Theme.Bold, Theme.Text, new Rectangle(x, Theme.Px(8), Width - x - Theme.Px(12), Theme.Px(20)), TextFormatFlags.EndEllipsis);
+            Theme.Write(g, Sub, Theme.Small, Theme.Muted, new Rectangle(x, Theme.Px(28), Width - x - Theme.Px(12), Theme.Px(18)), TextFormatFlags.EndEllipsis);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) OnClick(EventArgs.Empty);
+            base.OnKeyDown(e);
         }
     }
 
@@ -170,17 +196,18 @@ namespace ContentMaker.Ui
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = Prepare(e);
-            var track = new RectangleF(1, Theme.Px(7), Theme.Px(40), Theme.Px(20));
-            Theme.Fill(g, _checked ? Theme.Accent : Theme.Card, track, track.Height / 2);
-            Theme.Outline(g, Focused || Hover ? Theme.Muted : Theme.Border, track, track.Height / 2, 1);
+            var track = new RectangleF(Width - Theme.Px(44), (Height - Theme.Px(24)) / 2f, Theme.Px(42), Theme.Px(23));
+            if (_checked && Enabled) Theme.Gradient(g, track, track.Height / 2);
+            else Theme.Fill(g, _checked ? Theme.AccentSoft : Theme.Card, track, track.Height / 2);
+            if (!_checked || Focused || Hover) Theme.Outline(g, Focused || Hover ? Theme.Muted : Theme.Border, track, track.Height / 2, 1);
             float d = track.Height - Theme.Px(6);
             float x = _checked ? track.Right - d - Theme.Px(3) : track.X + Theme.Px(3);
-            using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, x, track.Y + Theme.Px(3), d, d);
-            int tx = Theme.Px(52);
-            Theme.Write(g, Text, Theme.Normal, Enabled ? Theme.Text : Theme.Muted, new Rectangle(tx, Theme.Px(7), Width - tx, Theme.Px(20)),
+            using (var b = new SolidBrush(_checked ? Color.White : Theme.Muted)) g.FillEllipse(b, x, track.Y + Theme.Px(3), d, d);
+            int w = Width - Theme.Px(58);
+            Theme.Write(g, Text, Theme.Normal, Enabled ? Theme.Text : Theme.Muted, new Rectangle(0, Theme.Px(6), w, Theme.Px(21)),
                         TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (Hint.Length > 0)
-                Theme.Write(g, Hint, Theme.Small, Theme.Muted, new Rectangle(tx, Theme.Px(28), Width - tx, Theme.Px(18)), TextFormatFlags.EndEllipsis);
+                Theme.Write(g, Hint, Theme.Small, Theme.Muted, new Rectangle(0, Theme.Px(27), w, Theme.Px(18)), TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -241,11 +268,11 @@ namespace ContentMaker.Ui
             Graphics g = Prepare(e);
             Theme.Write(g, Text, Theme.Normal, Enabled ? Theme.Text : Theme.Muted, new Rectangle(0, 0, Width - Theme.Px(110), Theme.Px(20)), TextFormatFlags.EndEllipsis);
             string v = Format != null ? Format(_value) : _value.ToString("0.##");
-            Theme.Write(g, v, Theme.Bold, Theme.Accent, new Rectangle(Width - Theme.Px(150), 0, Theme.Px(150), Theme.Px(20)), TextFormatFlags.Right);
+            Theme.Write(g, v, Theme.Bold, Theme.Text, new Rectangle(Width - Theme.Px(150), 0, Theme.Px(150), Theme.Px(20)), TextFormatFlags.Right);
             float y = Theme.Px(33), w = Width - Pad * 2;
             float k = (float)((_value - Min) / Math.Max(1e-9, Max - Min));
             Theme.Fill(g, Theme.Card, new RectangleF(Pad, y - Theme.Px(3), w, Theme.Px(6)), Theme.Px(3));
-            if (k > 0.001f) Theme.Fill(g, Theme.Accent, new RectangleF(Pad, y - Theme.Px(3), Math.Max(Theme.Px(6), w * k), Theme.Px(6)), Theme.Px(3));
+            if (k > 0.001f) Theme.Gradient(g, new RectangleF(Pad, y - Theme.Px(3), Math.Max(Theme.Px(6), w * k), Theme.Px(6)), Theme.Px(3));
             float d = Theme.Px(Hover || Focused || _drag ? 18 : 15);
             using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, Pad + w * k - d / 2, y - d / 2, d, d);
             if (Hint.Length > 0)
@@ -407,7 +434,7 @@ namespace ContentMaker.Ui
             Graphics g = Prepare(e);
             var r = new RectangleF(0, 0, Width - 1, Height - 1);
             Theme.Fill(g, Theme.Card, r, Height / 2f);
-            if (_value > 0.001) Theme.Fill(g, Theme.Accent, new RectangleF(0, 0, Math.Max(Height, r.Width * (float)_value), r.Height), Height / 2f);
+            if (_value > 0.001) Theme.Gradient(g, new RectangleF(0, 0, Math.Max(Height, r.Width * (float)_value), r.Height), Height / 2f);
         }
     }
 
@@ -417,6 +444,7 @@ namespace ContentMaker.Ui
         Image _image;
         public string Message = "Выбери папку с видео -\nздесь появится предпросмотр";
         public bool Busy;
+        public bool SafeZones;   // показать, где в TikTok лежат кнопки и описание
 
         public PhoneView() { TabStop = false; }
 
@@ -433,14 +461,21 @@ namespace ContentMaker.Ui
             float h = Height - 2, w = h * 9 / 16;
             if (w > Width - 2) { w = Width - 2; h = w * 16 / 9; }
             var r = new RectangleF((Width - w) / 2, (Height - h) / 2, w, h);
-            Theme.Fill(g, Color.Black, r, Theme.Px(14));
+            Theme.Fill(g, Color.Black, r, Theme.Px(22));
             if (_image != null)
             {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.DrawImage(_image, r.X + Theme.Px(4), r.Y + Theme.Px(4), r.Width - Theme.Px(8), r.Height - Theme.Px(8));
+                var screen = new RectangleF(r.X + Theme.Px(5), r.Y + Theme.Px(5), r.Width - Theme.Px(10), r.Height - Theme.Px(10));
+                using (GraphicsPath p = Theme.Round(screen, Theme.Px(17)))
+                {
+                    GraphicsState state = g.Save();
+                    g.SetClip(p, CombineMode.Intersect);
+                    g.DrawImage(_image, screen);
+                    if (SafeZones) Zones(g, screen);
+                    g.Restore(state);
+                }
             }
-            Theme.Outline(g, Theme.Border, r, Theme.Px(14), Theme.Px(2));
+            Theme.Outline(g, Theme.Border, r, Theme.Px(22), Theme.Px(2));
             string note = Busy ? "Обновляю..." : (_image == null ? Message : "");
             if (note.Length > 0)
             {
@@ -450,52 +485,22 @@ namespace ContentMaker.Ui
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
             }
         }
-    }
 
-    /// <summary>Страница настроек: строки идут сверху вниз и тянутся по ширине; часть можно скрывать по условию.</summary>
-    public class Page : Panel
-    {
-        class Item { public Control Control; public Func<bool> When; }
-        readonly List<Item> _items = new List<Item>();
-        public Func<bool> Condition;   // действует на всё, что добавляется дальше
-        bool _layout;
-
-        public Page()
+        /// <summary>Примерные места кнопок и описания: важный текст туда лучше не ставить.</summary>
+        static void Zones(Graphics g, RectangleF s)
         {
-            AutoScroll = true;
-            BackColor = Theme.Back;
-            Dock = DockStyle.Fill;
-        }
-
-        public T Add<T>(T c) where T : Control
-        {
-            _items.Add(new Item { Control = c, When = Condition });
-            Controls.Add(c);
-            return c;
-        }
-
-        public void Relayout()
-        {
-            if (_layout) return;
-            _layout = true;
-            SuspendLayout();
-            int pad = Theme.Px(20);
-            int width = Math.Max(Theme.Px(200), Math.Min(Theme.Px(680), Width - pad * 2 - SystemInformation.VerticalScrollBarWidth));
-            int y = pad / 2;
-            Point scroll = AutoScrollPosition;
-            foreach (Item i in _items)
+            Color shade = Color.FromArgb(120, 0, 0, 0), ink = Color.FromArgb(225, 255, 255, 255);
+            Theme.Fill(g, shade, new RectangleF(s.X, s.Y + s.Height * 0.82f, s.Width, s.Height * 0.18f), 1);
+            Theme.Fill(g, ink, new RectangleF(s.X + s.Width * 0.05f, s.Y + s.Height * 0.85f, s.Width * 0.3f, s.Height * 0.014f), 3);
+            Theme.Fill(g, ink, new RectangleF(s.X + s.Width * 0.05f, s.Y + s.Height * 0.885f, s.Width * 0.62f, s.Height * 0.012f), 3);
+            Theme.Fill(g, ink, new RectangleF(s.X + s.Width * 0.05f, s.Y + s.Height * 0.912f, s.Width * 0.45f, s.Height * 0.012f), 3);
+            float d = s.Width * 0.12f;
+            for (int i = 0; i < 5; i++)
             {
-                bool show = i.When == null || i.When();
-                i.Control.Visible = show;
-                if (!show) continue;
-                i.Control.SetBounds(pad + scroll.X, y + scroll.Y, width, i.Control.Height);
-                y += i.Control.Height + Theme.Px(8);
+                var c = new RectangleF(s.Right - d * 1.25f, s.Y + s.Height * (0.44f + i * 0.085f), d, d);
+                using (var b = new SolidBrush(shade)) g.FillEllipse(b, c);
+                using (var pen = new Pen(ink, Theme.Px(2))) g.DrawEllipse(pen, RectangleF.Inflate(c, -d * 0.18f, -d * 0.18f).X, c.Y + d * 0.18f, d * 0.64f, d * 0.64f);
             }
-            AutoScrollMinSize = new Size(0, y + pad);
-            ResumeLayout();
-            _layout = false;
         }
-
-        protected override void OnResize(EventArgs e) { base.OnResize(e); Relayout(); }
     }
 }
